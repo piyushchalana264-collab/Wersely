@@ -1,10 +1,15 @@
 # Wersely PDF — single-service image: built frontend + FastAPI backend.
+# FLAT-LAYOUT version: all source files sit at the repo root (no
+# frontend/ or backend/ folders), so this Dockerfile rearranges them
+# into the structure the build expects.
 # Includes LibreOffice (Office -> PDF) and Tesseract (OCR engine dependency).
 FROM node:20-slim AS frontend
 WORKDIR /build
-COPY frontend/package.json frontend/package-lock.json* ./
+COPY package.json package-lock.json* ./
 RUN npm install --no-audit --no-fund
-COPY frontend/ ./
+COPY index.html vite.config.ts tsconfig.json tailwind.config.js postcss.config.js ./
+COPY App.tsx BackgroundStudio.tsx Collection.tsx FileOrder.tsx Legal.tsx PersonalPanel.tsx Social.tsx StickerArt.tsx WebGLHero.tsx festivals.ts personal.ts tools.ts main.tsx index.css ./src/
+COPY favicon.svg ./public/
 RUN npm run build
 
 FROM python:3.12-slim
@@ -14,11 +19,11 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
       libreoffice-writer libreoffice-calc libreoffice-impress \
       tesseract-ocr fonts-dejavu-core curl \
     && rm -rf /var/lib/apt/lists/*
-COPY backend/requirements.txt ./
+COPY requirements.txt ./
 # ocrmypdf enables the OCR tool; if its install fails the API returns a clear 503.
 RUN pip install --no-cache-dir -r requirements.txt \
     && pip install --no-cache-dir ocrmypdf==16.10.0 || pip install --no-cache-dir -r requirements.txt
-COPY backend/app ./app
+COPY main.py social.py gifs.py __init__.py ./app/
 COPY --from=frontend /build/dist ./static
 RUN mkdir -p /app/data && useradd -m wersely && chown -R wersely /app
 USER wersely
