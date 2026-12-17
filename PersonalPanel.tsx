@@ -7,7 +7,7 @@ import {
   rankProgress, timeGreeting, updateProfile,
   type Gender, type MergeReward, type Profile, type ToolCelebration, type Vibe,
 } from './personal';
-import StickerArt from './StickerArt';
+import StickerArt, { AnimatedDpToggle } from './StickerArt';
 import {
   REGIONS, detectRegion, festivalGreeting, festivalToday,
   formatFestivalDate, upcomingFestivals, type Region,
@@ -272,6 +272,7 @@ export function GreetingPanel() {
             {moodChips}
             {openToggle}
           </div>
+          <div className="text-sm"><AnimatedDpToggle /></div>
           <p className="text-[11px] text-ink/45">
             Next festivals: {nextFests.map((f) => `${f.emoji} ${f.name} · ${formatFestivalDate(f)}`).join('  ·  ')}
             {' '}· Gender stays private; only your DP shows.

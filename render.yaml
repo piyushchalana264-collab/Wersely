@@ -29,3 +29,20 @@ services:
         sync: false
       - key: TURN_CREDENTIAL
         sync: false
+      # Google Ads / GA4 (set in Render dashboard; empty = no tracking)
+      - key: GA4_ID
+        sync: false
+      - key: GOOGLE_ADS_ID
+        sync: false
+      - key: SITE_URL
+        sync: false
+      - key: RAZORPAY_KEY_ID
+        sync: false
+      - key: RAZORPAY_KEY_SECRET
+        sync: false
+      - key: RAZORPAY_WEBHOOK_SECRET
+        sync: false
+      - key: PREMIUM_PRICE_INR
+        value: "149"
+      - key: ULTRA_PRICE_INR
+        value: "399"

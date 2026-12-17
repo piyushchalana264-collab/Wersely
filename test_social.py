@@ -1479,8 +1479,286 @@ check("rules explain new features honestly",
       and "no cash" in rules["gamification"]
       and "original" in rules["listen_together"]
       and "24 hours" in rules["reactions"])
-check("terms version bumped", rules["terms_version"] == "2026-12-18.2")
+check("terms version bumped", rules["terms_version"] == "2026-12-18.4")
 
+
+
+# ---- group chat (live) + voice live / video coming soon ----
+ga, GA = register("grp_asha")
+gb, GB = register("grp_bala")
+gc, GC = register("grp_chitra")
+gd, GD = register("grp_dev")
+def _befriend(h1, h2, name2, name1):
+    client.post("/api/social/friends/request", headers=h1,
+                json={"username": name2})
+    fid = [u for u in client.get("/api/social/friends", headers=h2)
+           .json()["incoming"] if u["username"] == name1][0]["friendship_id"]
+    client.post(f"/api/social/friends/{fid}/accept", headers=h2)
+_befriend(GA, GB, "grp_bala", "grp_asha")
+_befriend(GA, GC, "grp_chitra", "grp_asha")
+_befriend(GB, GC, "grp_chitra", "grp_bala")
+
+r = client.post("/api/social/groups", headers=GA, json={
+    "name": "Weekend Crew", "emoji": "🎉",
+    "member_ids": [gb["id"], gc["id"]]})
+check("create group with friends", r.status_code == 200
+      and r.json()["group"]["member_count"] == 3
+      and r.json()["group"]["my_role"] == "owner", r.text[:160])
+gid = r.json()["group"]["id"]
+r = client.post("/api/social/groups", headers=GA, json={
+    "name": "Bad Crew", "emoji": "👥", "member_ids": [gd["id"]]})
+check("cannot add non-friend to group", r.status_code == 403)
+r = client.post("/api/social/groups", headers=GA, json={
+    "name": "call me 9876543210", "emoji": "👥", "member_ids": []})
+check("group name personal data blocked", r.status_code == 400)
+r = client.get(f"/api/social/groups/{gid}", headers=GD)
+check("non-member cannot view group", r.status_code == 403)
+
+r = client.post(f"/api/social/groups/{gid}/messages", headers=GB,
+                json={"body": "hello crew 👋🔥"})
+check("group text message", r.status_code == 200)
+gmid = r.json()["message"]["id"]
+r = client.get("/api/social/groups", headers=GA)
+grp = [g for g in r.json()["groups"] if g["id"] == gid][0]
+check("group unread count + last message", grp["unread_count"] == 1
+      and grp["last_sender_username"] == "grp_bala")
+r = client.get("/api/social/conversations", headers=GA)
+check("conversations carry groups for popups",
+      any(g["id"] == gid and g["last_message_id"] == gmid
+          for g in r.json()["groups"]))
+r = client.get(f"/api/social/groups/{gid}/messages", headers=GA)
+check("group messages list + sender", r.status_code == 200
+      and r.json()["messages"][0]["sender"]["username"] == "grp_bala")
+r = client.get("/api/social/groups", headers=GA)
+check("reading group clears unread",
+      [g for g in r.json()["groups"] if g["id"] == gid][0]["unread_count"] == 0)
+
+r = client.post(f"/api/social/groups/{gid}/messages", headers=GC,
+                json={"body": "my number is 98765 43210"})
+check("group personal data blocked", r.status_code == 403)
+r = client.post(f"/api/social/groups/{gid}/messages", headers=GC,
+                json={"body": "fuck this"})
+check("group offensive blocked", r.status_code == 403)
+r = client.post(f"/api/social/groups/{gid}/messages", headers=GB,
+                json={"body": "see https://example.com/x.gif"})
+check("group attachment/link blocked", r.status_code == 400)
+r = client.get("/api/social/gifs", headers=GB)
+gif_id = r.json()["gifs"][0]["id"]
+r = client.post(f"/api/social/groups/{gid}/messages", headers=GB,
+                json={"gif_id": gif_id})
+check("group GIF message", r.status_code == 200
+      and r.json()["message"]["kind"] == "gif")
+r = client.post(f"/api/social/groups/{gid}/messages/{gmid}/reactions",
+                headers=GA, json={"emoji": "❤️"})
+check("group reaction + reactor DP", r.status_code == 200
+      and r.json()["reactions"][0]["count"] == 1
+      and "dp_sticker" in r.json()["reactions"][0]["users"][0])
+r = client.delete(f"/api/social/groups/{gid}/messages/{gmid}/reactions",
+                  headers=GA)
+check("group reaction removed", r.json()["reactions"] == [])
+
+r = client.post(f"/api/social/groups/{gid}/members", headers=GB,
+                json={"user_id": gd["id"]})
+check("member cannot add members", r.status_code == 403)
+r = client.post(f"/api/social/groups/{gid}/role", headers=GA,
+                json={"user_id": gb["id"], "role": "admin"})
+check("owner makes admin", r.status_code == 200)
+_befriend(GB, GD, "grp_dev", "grp_bala")
+r = client.post(f"/api/social/groups/{gid}/members", headers=GB,
+                json={"user_id": gd["id"]})
+check("admin adds accepted friend", r.status_code == 200
+      and r.json()["group"]["member_count"] == 4)
+r = client.post(f"/api/social/groups/{gid}/remove/{ga['id']}",
+                headers=GB)
+check("owner cannot be removed", r.status_code == 400)
+r = client.post("/api/social/report", headers=GA, json={
+    "user_id": gb["id"], "group_message_id": gmid,
+    "reason": "test report"})
+check("report group message", r.status_code == 200)
+r = client.post(f"/api/social/friends/{gb['id']}/block", headers=GC)
+check("block individual in group context", r.status_code == 200)
+r = client.get(f"/api/social/groups/{gid}/messages", headers=GC)
+check("blocked sender group messages hidden",
+      all(m["sender_id"] != gb["id"] for m in r.json()["messages"]))
+client.post(f"/api/social/friends/{gb['id']}/unblock", headers=GC)
+r = client.post(f"/api/social/groups/{gid}/remove/{gd['id']}",
+                headers=GB)
+check("admin removes member", r.status_code == 200
+      and r.json()["group"]["member_count"] == 3)
+r = client.post(f"/api/social/groups/{gid}/leave", headers=GC)
+check("member leaves group", r.status_code == 200)
+r = client.post(f"/api/social/groups/{gid}/leave", headers=GA)
+check("owner leave transfers ownership", r.status_code == 200)
+r = client.get(f"/api/social/groups/{gid}", headers=GB)
+check("admin became owner", r.json()["group"]["my_role"] == "owner")
+r = client.delete(f"/api/social/groups/{gid}", headers=GB)
+check("owner deletes group", r.status_code == 200)
+r = client.get(f"/api/social/groups/{gid}", headers=GB)
+check("deleted group gone", r.status_code == 404)
+
+# 24h purge covers group messages + reactions + report metadata
+r = client.post("/api/social/groups", headers=GA, json={
+    "name": "Purge Crew", "emoji": "👥", "member_ids": [gb["id"]]})
+# asha-bala friendship was blocked/unblocked above but still friends;
+# if not, recreate membership via bala-owned group instead
+if r.status_code != 200:
+    r = client.post("/api/social/groups", headers=GB, json={
+        "name": "Purge Crew", "emoji": "👥", "member_ids": []})
+pgid = r.json()["group"]["id"]
+ph = GA if r.json()["group"]["owner_id"] == ga["id"] else GB
+r = client.post(f"/api/social/groups/{pgid}/messages", headers=ph,
+                json={"body": "soon gone"})
+pmid = r.json()["message"]["id"]
+conn = social._db()
+conn.execute("UPDATE group_messages SET created_at = created_at - ?"
+             " WHERE id = ?", (25 * 3600, pmid))
+conn.commit(); conn.close()
+r = client.get(f"/api/social/groups/{pgid}/messages", headers=ph)
+check("group message auto-deletes after 24h",
+      all(m["id"] != pmid for m in r.json()["messages"]))
+
+# voice live, video coming soon, group live in rules + interest
+r = client.get("/api/social/rules")
+rules = r.json()
+check("rules: voice+group live, video coming soon",
+      "voice calls (live now)" in rules["live_now"]
+      and "group chat" in rules["live_now"]
+      and "Video calls are coming soon" in rules["live_now"]
+      and "live now" in rules["group_chat"]
+      and "not live" in rules["group_chat"])
+r = client.get("/api/social/coming-soon/interest")
+feat_ids = [f["id"] for f in r.json()["features"]]
+check("coming soon: video yes, group chat no",
+      "video-calls" in feat_ids and "group-chat" not in feat_ids)
+r = client.post("/api/social/coming-soon/interest",
+                json={"feature_id": "group-chat",
+                      "device_id": "test-device-123"})
+check("group-chat interest refused (live)", r.status_code == 404)
+
+
+# ---- Premium/Ultra Razorpay billing (mocked order + signatures) ----
+import hashlib as _hl
+import hmac as _hm
+import json as _js
+
+pay_user, P = register("pay_priya")
+# 503 when keys absent
+for k in ("RAZORPAY_KEY_ID", "RAZORPAY_KEY_SECRET",
+          "RAZORPAY_WEBHOOK_SECRET"):
+    os.environ.pop(k, None)
+r = client.post("/api/social/billing/order", headers=P,
+                json={"tier": "premium"})
+check("billing: 503 graceful when keys absent", r.status_code == 503)
+r = client.get("/api/social/billing/plans")
+check("billing: plans honest unconfigured",
+      r.json()["configured"] is False
+      and r.json()["plans"][0]["price_inr"] == 149
+      and r.json()["plans"][1]["price_inr"] == 399)
+# configure test keys + mock Razorpay order creation
+os.environ["RAZORPAY_KEY_ID"] = "rzp_test_dummy"
+os.environ["RAZORPAY_KEY_SECRET"] = "test_secret_value"
+os.environ["RAZORPAY_WEBHOOK_SECRET"] = "webhook_secret_value"
+_orders = []
+
+
+def _mock_order(cfg, amount, receipt, notes):
+    _orders.append((amount, receipt, notes))
+    return {"id": f"order_test_{len(_orders)}", "amount": amount,
+            "currency": "INR", "status": "created"}
+
+
+social._create_razorpay_order = _mock_order
+r = client.get("/api/social/billing/plans")
+check("billing: test mode detected", r.json()["test_mode"] is True)
+r = client.post("/api/social/billing/order", headers=P,
+                json={"tier": "premium"})
+check("billing: order created 14900 paise",
+      r.status_code == 200 and r.json()["amount"] == 14900
+      and r.json()["key_id"] == "rzp_test_dummy", r.text[:200])
+order_id = r.json()["order_id"]
+# bad signature rejected, no activation
+r = client.post("/api/social/billing/verify", headers=P, json={
+    "razorpay_order_id": order_id, "razorpay_payment_id": "pay_1",
+    "razorpay_signature": "deadbeef"})
+check("billing: bad signature rejected", r.status_code == 400)
+r = client.get("/api/social/billing/me", headers=P)
+check("billing: not premium after bad sig",
+      r.json()["billing"]["tier"] is None)
+# good signature activates
+sig = _hm.new(b"test_secret_value", f"{order_id}|pay_1".encode(),
+              _hl.sha256).hexdigest()
+r = client.post("/api/social/billing/verify", headers=P, json={
+    "razorpay_order_id": order_id, "razorpay_payment_id": "pay_1",
+    "razorpay_signature": sig})
+check("billing: verify activates premium",
+      r.status_code == 200 and r.json()["tier"] == "premium"
+      and r.json()["premium_until"] > 0, r.text[:200])
+# idempotent re-verify
+r = client.post("/api/social/billing/verify", headers=P, json={
+    "razorpay_order_id": order_id, "razorpay_payment_id": "pay_1",
+    "razorpay_signature": sig})
+check("billing: re-verify idempotent", r.status_code == 200)
+# verified badge public + 2x coins
+r = client.get("/api/social/me", headers=P)
+check("billing: verified badge on profile",
+      r.json()["user"]["verified"] is True
+      and r.json()["user"]["premium_tier"] == "premium")
+r = client.post("/api/social/game/activity", headers=P,
+                json={"kind": "merge", "tz_offset_minutes": -330})
+check("billing: 2x activity coins", r.json()["coins_earned"] >= 20,
+      str(r.json()))
+# invoices/receipt
+r = client.get("/api/social/billing/invoices", headers=P)
+check("billing: invoice record paid",
+      len(r.json()["invoices"]) == 1
+      and r.json()["invoices"][0]["status"] == "paid"
+      and r.json()["invoices"][0]["amount_inr"] == 149)
+# webhook: bad sig 400, good sig activates ultra for another user
+ultra_user, U = register("ultra_uma")
+r = client.post("/api/social/billing/order", headers=U,
+                json={"tier": "ultra"})
+u_order = r.json()["order_id"]
+check("billing: ultra 39900 paise", r.json()["amount"] == 39900)
+payload = _js.dumps({"event": "payment.captured", "payload": {
+    "payment": {"entity": {"id": "pay_2", "order_id": u_order}}}}).encode()
+r = client.post("/api/social/billing/webhook", content=payload,
+                headers={"x-razorpay-signature": "bad",
+                         "x-razorpay-event-id": "evt_1"})
+check("billing: webhook bad signature 400", r.status_code == 400)
+wsig = _hm.new(b"webhook_secret_value", payload, _hl.sha256).hexdigest()
+r = client.post("/api/social/billing/webhook", content=payload,
+                headers={"x-razorpay-signature": wsig,
+                         "x-razorpay-event-id": "evt_1"})
+check("billing: webhook captured ok", r.status_code == 200)
+r = client.get("/api/social/billing/me", headers=U)
+check("billing: webhook activated ultra",
+      r.json()["billing"]["tier"] == "ultra")
+r = client.post("/api/social/billing/webhook", content=payload,
+                headers={"x-razorpay-signature": wsig,
+                         "x-razorpay-event-id": "evt_1"})
+check("billing: webhook duplicate ignored",
+      r.json().get("duplicate") is True)
+# cancel renewal keeps access
+r = client.post("/api/social/billing/cancel", headers=P)
+check("billing: cancel keeps access to expiry",
+      r.status_code == 200
+      and r.json()["billing"]["tier"] == "premium"
+      and r.json()["billing"]["cancel_at_period_end"] is True)
+# refund webhook downgrades
+payload = _js.dumps({"event": "refund.created", "payload": {
+    "payment": {"entity": {"id": "pay_2"}}}}).encode()
+wsig = _hm.new(b"webhook_secret_value", payload, _hl.sha256).hexdigest()
+r = client.post("/api/social/billing/webhook", content=payload,
+                headers={"x-razorpay-signature": wsig,
+                         "x-razorpay-event-id": "evt_2"})
+r = client.get("/api/social/billing/me", headers=U)
+check("billing: refund removes ultra",
+      r.json()["billing"]["tier"] is None)
+# rules premium copy
+rules = client.get("/api/social/rules").json()
+check("billing: rules premium/refund copy",
+      "Razorpay" in rules["premium"]
+      and "no auto-debit" in rules["premium"])
 
 print(f"\n{len(PASS)} passed, {len(FAIL)} failed")
 if FAIL:

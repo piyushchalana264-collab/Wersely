@@ -90,7 +90,7 @@ People-directory discovery/exclusions, rank display toggle, region never exposed
 | Protect (AES-256), Unlock, Redact (true removal), Security check | ✅ Working | PyMuPDF / pypdf |
 | Repair, Compare (text diff), Metadata view/edit, File info | ✅ Working | PyMuPDF |
 | OCR | ✅ Working **with OCRmyPDF + Tesseract** | Included in Docker image; clear 503 otherwise |
-| Wersely Social (optional free profile) | ✅ Working | No-email profile with optional bio, open-to-add-friends toggle + People directory, friend requests, chat only after accept, **unlimited messages/day**, **messages disappear after 24 hours** (deleted from the live DB 24h after sending, for both people; report/moderation metadata kept without message text), server-side safety blocks offensive/personal-data/illegal messages pre-delivery + strikes/mute, consent-based social-handle exchange, text + built-in original GIF picker only (no attachments), **audio-only WebRTC voice calls between accepted friends** (peer-to-peer, signaling-only server, never recorded/monitored, 45s ring expiry, blocked users cannot call), message-arrival toasts on any page (optional sound/browser notifications, hide-preview toggle), **message reactions** (one per user, expire with the 24h message), **listen together** (friends-only synced original WebAudio generated tracks, host controls, no copyrighted music/links, in-memory sessions), **gamification** (daily streak, fun-only coins, badges, server-authoritative daily spin, cosmetic coin shop; guest local fallback), **daily hard puzzle** (1000 original programmatically generated questions, deterministic daily, timed, once/day, coins + daily/all-time leaderboards), **anonymous compliments** (one per friend/day, bank + filtered custom, sender hidden but stored server-side), **anonymous question box** (opt-in, asker hidden from owner but stored server-side, moderation, public answers, report/block-asker), **confessions wall** (anonymous publicly, author stored server-side, 24h auto-delete, reactions, report/hide-at-3, delete own), **team workspaces** (create/invite by username/accept, owner/admin/member roles, member list + activity counts, filtered announcements, leave/remove/delete; **no shared document storage**), block/report, permanent self-service account deletion (password + confirmation, full cascade, username reusable) + reset-this-device. SQLite storage |
+| Wersely Social (optional free profile) | ✅ Working | No-email profile with optional bio, open-to-add-friends toggle + People directory, friend requests, chat only after accept, **unlimited messages/day**, **messages disappear after 24 hours** (deleted from the live DB 24h after sending, for both people; report/moderation metadata kept without message text), server-side safety blocks offensive/personal-data/illegal messages pre-delivery + strikes/mute, consent-based social-handle exchange, text + built-in original GIF picker only (no attachments), **live group chat** (create name+emoji, add accepted friends, owner/admin remove/roles, leave/delete, text+emoji+GIF only, same moderation/personal-data blocking, reactions, popups, unread counts, 24h auto-delete, individual report/block), **full emoji picker** (1923 bundled Unicode emojis, categories/search/recent/skin tones, big animated emoji-only messages), **animated DP characters** (rarity bob/blink/sparkle/wave/glow, settings toggle, reduced-motion respected), **audio-only WebRTC voice calls between accepted friends (live now; video calls coming soon — concept preview only)** (peer-to-peer, signaling-only server, never recorded/monitored, 45s ring expiry, blocked users cannot call), message-arrival toasts on any page (optional sound/browser notifications, hide-preview toggle), **message reactions** (one per user, expire with the 24h message), **listen together** (friends-only synced original WebAudio generated tracks, host controls, no copyrighted music/links, in-memory sessions), **gamification** (daily streak, fun-only coins, badges, server-authoritative daily spin, cosmetic coin shop; guest local fallback), **daily hard puzzle** (1000 original programmatically generated questions, deterministic daily, timed, once/day, coins + daily/all-time leaderboards), **anonymous compliments** (one per friend/day, bank + filtered custom, sender hidden but stored server-side), **anonymous question box** (opt-in, asker hidden from owner but stored server-side, moderation, public answers, report/block-asker), **confessions wall** (anonymous publicly, author stored server-side, 24h auto-delete, reactions, report/hide-at-3, delete own), **team workspaces** (create/invite by username/accept, owner/admin/member roles, member list + activity counts, filtered announcements, leave/remove/delete; **no shared document storage**), block/report, permanent self-service account deletion (password + confirmation, full cascade, username reusable) + reset-this-device. SQLite storage |
 | Subscriptions, payments | 🚧 Architecture only | Freemium pricing UI present; **no fake checkout**. Payment gateway integration is a later phase |
 | Visual page-thumbnail organizer / PDF.js preview | 🚧 Later phase | Organize currently uses page-order input with file reordering in the upload list |
 
@@ -318,11 +318,12 @@ Made with ❤️
   teaser on the homepage) marks Friends & Chat "Live now" and lists only the
   genuine future roadmap. The Coming Soon page shows **animated concept
   previews** (original CSS mockup loops, labelled "Concept preview" — no
-  external/copyrighted video) for video calls, stories, group chat and the
-  PDF scanner, plus **Notify me** interest buttons with live counts
+  external/copyrighted video) for video calls (coming soon, not live),
+  stories and the PDF scanner, plus **Notify me** interest buttons with live counts
   (`GET/POST /api/social/coming-soon/interest`; signed-in users counted by
-  account, guests by a hashed device id). Team workspaces are live now and
-  no longer listed as coming soon.
+  account, guests by a hashed device id). Team workspaces, group chat and
+  voice calls are live now and no longer listed as coming soon; video
+  calls remain coming soon/concept only.
 
 ## Gamification, puzzle, anonymous features, teams, confessions
 
@@ -356,7 +357,31 @@ Made with ❤️
   activity events, remove/leave/delete. **No shared document storage** —
   PDFs are never stored or shared in teams.
 - **Reactions:** one emoji per user per message (change/remove), counts +
-  who reacted, synced by chat polling, deleted with the 24h message.
+  who reacted (with animated DP mini-avatars), synced by chat polling,
+  deleted with the 24h message. Works in 1:1 and group chat.
+- **Group chat** (`/api/social/groups/*`): create (name+emoji, max 50
+  members, max 20 owned), add accepted friends only, owner/admin
+  remove, owner sets admin/member roles, leave (ownership transfers)
+  /owner delete, members list, text + built-in GIFs only, identical
+  moderation/personal-data blocking + strikes as 1:1, reactions,
+  message popups via `/api/social/conversations` `groups`, unread
+  counts (read markers), 24h auto-delete of messages+reactions,
+  individual report (`group_message_id`, metadata cleared on expiry)
+  and block (blocked sender's group messages hidden from blocker).
+  Account deletion cascades/transfers group ownership.
+- **Emoji package:** `frontend/src/emojiData.ts` bundles 1923 Unicode
+  emojis (characters + CLDR names + groups from Unicode emoji-test
+  data; no copyrighted emoji image packs — device emoji font renders
+  them). Picker: smileys/people/animals/food/activities/travel/
+  objects/symbols/flags, search by name, recent, skin tones, insert
+  at cursor (1:1 + group); emoji-only messages (≤3) render big and
+  animated, emoji in text animate live. Data lazy-loads on picker open.
+- **Animated DP:** earned character DPs bob/blink everywhere (profile,
+  chat header/messages, friends, people, groups, reactions, popups,
+  calls); Rare +sparkles, Epic +accessory wave, Legendary +glow.
+  CSS transform/opacity only, `prefers-reduced-motion` respected,
+  settings toggle (Friends profile + homepage profile settings,
+  device-local `wersely-animated-dp`).
 
 ## Chat safety & admin (owner guide)
 
@@ -459,3 +484,28 @@ theirs and are their responsibility.
 website, review takedown requests (work, exact location, requester
 details, good-faith statement), and remove infringing material where
 appropriate. This reduces risk; it is not a legal guarantee of zero risk.
+
+
+## Premium / Ultra (Razorpay)
+
+- Tiers: Premium ₹149/mo, Ultra ₹399/mo (env `PREMIUM_PRICE_INR` /
+  `ULTRA_PRICE_INR`, `PREMIUM_DAYS=30`). One-time monthly purchase, no
+  auto-debit mandate; cancel = stop renewal, access to expiry.
+- Owner setup: set `RAZORPAY_KEY_ID`, `RAZORPAY_KEY_SECRET`,
+  `RAZORPAY_WEBHOOK_SECRET` in host env only (never commit). Start with
+  test keys (`rzp_test_…`): Pricing page shows a test-mode banner and
+  Razorpay test UPI/cards move no real money. Switch to live keys after
+  KYC/activation on Razorpay.
+- Webhook: in Razorpay Dashboard → Settings → Webhooks, URL
+  `https://<your-domain>/api/social/billing/webhook`, events
+  `payment.captured`, `payment.failed`, `refund.created`; secret must
+  match `RAZORPAY_WEBHOOK_SECRET`. Signatures verified (checkout +
+  webhook HMAC-SHA256); duplicate webhook events ignored.
+- Without keys, checkout returns an honest 503 and Pricing says
+  payments are not configured — no fake checkout.
+- Benefits: verified badge, premium/golden animated DP frame, 2x
+  activity coins, bigger group (100 members/40 owned) and team (10)
+  limits. Receipts/invoice records on the Pricing page.
+- Refund/cancel policy is on Pricing + Terms. Owner must add a real
+  support contact for payment issues before taking live payments, and
+  confirm GST/invoice obligations for digital services in India.

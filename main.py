@@ -30,7 +30,8 @@ from pathlib import Path
 import fitz  # PyMuPDF
 from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.middleware.gzip import GZipMiddleware
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from PIL import Image
 from pypdf import PdfReader
@@ -44,12 +45,20 @@ DOWNLOAD_TTL = int(os.getenv("DOWNLOAD_TTL_SECONDS", "600"))
 RATE_LIMIT = int(os.getenv("RATE_LIMIT_PER_MINUTE", "60"))
 SUBPROCESS_TIMEOUT = int(os.getenv("SUBPROCESS_TIMEOUT_SECONDS", "90"))
 STATIC_DIR = os.getenv("STATIC_DIR", "")  # built frontend, if present
+# Google Ads / GA4 (owner-configured; empty = no tracking, no banner).
+# Never hardcode real IDs in source — set them in the host env only.
+GA4_ID = os.getenv("GA4_ID", "").strip()
+# Razorpay public key id only (secret stays in social billing env).
+RAZORPAY_KEY_ID = os.getenv("RAZORPAY_KEY_ID", "").strip()
+GOOGLE_ADS_ID = os.getenv("GOOGLE_ADS_ID", "").strip()
+SITE_URL = os.getenv("SITE_URL", "").strip().rstrip("/")
 
 _DOCS = os.getenv("ENABLE_API_DOCS", "").lower() in ("1", "true", "yes")
 app = FastAPI(title="Wersely PDF API", version="1.2.0",
               docs_url="/docs" if _DOCS else None,
               redoc_url=None, openapi_url="/openapi.json" if _DOCS else None)
 app.include_router(social_router)
+app.add_middleware(GZipMiddleware, minimum_size=1024)
 # Same-origin by default (frontend is served by this app / Vite proxy in
 # dev). Set CORS_ORIGINS=https://your-domain to allow a separate frontend.
 _cors = [o.strip() for o in os.getenv("CORS_ORIGINS", "").split(",") if o.strip()]
@@ -70,17 +79,37 @@ async def security_headers(request: Request, call_next):
     h.setdefault("X-Frame-Options", "SAMEORIGIN")
     h.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
     h.setdefault("Permissions-Policy",
-                 "camera=(), microphone=(self), geolocation=(), payment=()")
+                 "camera=(), microphone=(self), geolocation=(), "
+                 "payment=(self)")
     h.setdefault("Cross-Origin-Opener-Policy", "same-origin")
+    _ads = bool(GA4_ID or GOOGLE_ADS_ID)
+    _rzp = bool(RAZORPAY_KEY_ID)
     h.setdefault(
         "Content-Security-Policy",
-        "default-src 'self'; script-src 'self'; "
+        "default-src 'self'; script-src 'self'"
+        + (" https://www.googletagmanager.com" if _ads else "")
+        + (" https://checkout.razorpay.com" if _rzp else "") + "; "
         "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; "
         "font-src 'self' https://fonts.gstatic.com data:; "
-        "img-src 'self' data: blob:; connect-src 'self'; "
-        "worker-src 'self' blob:; frame-ancestors 'self'; "
+        "img-src 'self' data: blob:"
+        + (" https://www.google-analytics.com"
+           " https://www.googletagmanager.com" if _ads else "")
+        + (" https://*.razorpay.com" if _rzp else "") + "; "
+        "connect-src 'self'"
+        + (" https://www.google-analytics.com"
+           " https://region1.google-analytics.com"
+           " https://www.googletagmanager.com" if _ads else "")
+        + (" https://api.razorpay.com https://checkout.razorpay.com"
+           if _rzp else "") + "; "
+        "worker-src 'self' blob:; "
+        + ("frame-src https://api.razorpay.com "
+           "https://checkout.razorpay.com; " if _rzp else "")
+        + "frame-ancestors 'self'; "
         "base-uri 'self'; form-action 'self'; object-src 'none'",
     )
+    if request.url.path.startswith("/assets/"):
+        # Vite fingerprinted assets: cache hard for landing speed.
+        h.setdefault("Cache-Control", "public, max-age=31536000, immutable")
     if request.headers.get("x-forwarded-proto") == "https" \
             or request.url.scheme == "https":
         h.setdefault("Strict-Transport-Security",
@@ -302,7 +331,8 @@ def health():
             "ocr": bool(shutil.which("ocrmypdf") and shutil.which("tesseract")),
         },
         "social": {"enabled": True, "messages_per_day": "unlimited",
-                   "voice_calls": True},
+                   "voice_calls": True,
+                   "billing_configured": bool(RAZORPAY_KEY_ID)},
     }
 
 
@@ -1180,6 +1210,164 @@ async def validate(file: UploadFile = File(...), password: str = Form("")):
         raise HTTPException(400, f"Not a valid PDF: {e}")
     finally:
         guard(d)
+
+
+
+# ------------------------------------------------- SEO / Google Ads
+# Per-tool landing URLs (/tools/<id>) serve the SPA with server-injected
+# title/description/OG/canonical/JSON-LD so ads + crawlers see real
+# per-tool meta (the app itself is hash-routed). sitemap.xml + robots
+# .txt are generated; canonical base = SITE_URL env or request origin.
+TOOL_SEO = {
+    'merge': ('Merge PDF', 'Combine several PDFs into one — drag files into your order, 1 merges first.'),
+    'split': ('Split PDF', 'Split into one PDF per page, or by page ranges (ZIP).'),
+    'organize': ('Organize PDF', 'Reorder pages — or drop pages by leaving them out.'),
+    'remove-pages': ('Remove Pages', 'Delete the pages you select.'),
+    'extract-pages': ('Extract Pages', 'Create a new PDF from selected pages.'),
+    'rotate': ('Rotate PDF', 'Rotate all pages or just the ones you choose.'),
+    'page-numbers': ('Add Page Numbers', 'Number pages with your position and format.'),
+    'compress': ('Compress PDF', 'Shrink PDFs at three levels. Batch supported; real before/after sizes shown.'),
+    'repair': ('Repair PDF', 'Rebuild a damaged PDF structure so it opens cleanly.'),
+    'jpg-to-pdf': ('JPG to PDF', 'Turn JPG images into a PDF — drag to set page order.'),
+    'png-to-pdf': ('PNG to PDF', 'Turn PNG images into a PDF — drag to set page order.'),
+    'pdf-to-jpg': ('PDF to JPG', 'Render pages as JPG images (ZIP).'),
+    'pdf-to-png': ('PDF to PNG', 'Render pages as crisp PNG images (ZIP).'),
+    'word-to-pdf': ('Word to PDF', 'Convert .docx/.doc to PDF via LibreOffice.'),
+    'excel-to-pdf': ('Excel to PDF', 'Convert .xlsx/.xls to PDF via LibreOffice.'),
+    'powerpoint-to-pdf': ('PowerPoint to PDF', 'Convert .pptx/.ppt to PDF via LibreOffice.'),
+    'pdf-to-word': ('PDF to Word', 'Extract text into an editable .docx.'),
+    'pdf-to-excel': ('PDF to Excel', 'Extract text lines into an .xlsx sheet.'),
+    'pdf-to-powerpoint': ('PDF to PowerPoint', 'One slide per page with extracted text.'),
+    'add-text': ('Add Text', 'Place text on a page at an exact position.'),
+    'add-image': ('Add Image / Signature', 'Stamp an image or signature onto a page.'),
+    'highlight': ('Highlight Text', 'Highlight every occurrence of a word or phrase.'),
+    'watermark': ('Add Watermark', 'A diagonal watermark across every page.'),
+    'background': ('Page Background', 'Add a solid background colour behind every page.'),
+    'crop': ('Crop PDF', 'Trim margins from pages (points; 72 = 1 inch).'),
+    'protect': ('Protect PDF', 'Encrypt with AES-256 and a password.'),
+    'unlock': ('Unlock PDF', 'Remove password protection you own.'),
+    'redact': ('Redact PDF', 'Permanently remove sensitive words — not just cover them.'),
+    'validate': ('Check PDF Security', 'Inspect encryption, permissions and structure.'),
+    'ocr': ('OCR PDF', 'Make scanned PDFs searchable with OCRmyPDF/Tesseract.'),
+    'compare': ('Compare PDFs', 'See what text changed between two PDFs.'),
+    'metadata': ('PDF Metadata', 'View or edit title, author, subject and keywords.'),
+    'info': ('PDF Information', 'Pages, size, dimensions and document details.'),
+}
+
+
+def _site_base(request: Request) -> str:
+    if SITE_URL:
+        return SITE_URL
+    proto = request.headers.get("x-forwarded-proto") or request.url.scheme
+    host = request.headers.get("x-forwarded-host") or request.url.netloc
+    return f"{proto}://{host}"
+
+
+@app.get("/api/config/public")
+def public_config():
+    """Owner-configured analytics IDs (empty until set in host env)."""
+    return {"ok": True, "ga4_id": GA4_ID,
+            "google_ads_id": GOOGLE_ADS_ID, "site_url": SITE_URL}
+
+
+@app.get("/robots.txt")
+def robots_txt(request: Request):
+    base = _site_base(request)
+    return Response(
+        "User-agent: *\nAllow: /\nDisallow: /api/\n"
+        f"Sitemap: {base}/sitemap.xml\n",
+        media_type="text/plain")
+
+
+@app.get("/sitemap.xml")
+def sitemap_xml(request: Request):
+    base = _site_base(request)
+    urls = [f"{base}/", f"{base}/#/tools"] + [
+        f"{base}/tools/{tid}" for tid in TOOL_SEO]
+    body = "".join(
+        f"<url><loc>{u}</loc><changefreq>weekly</changefreq></url>"
+        for u in urls)
+    return Response(
+        '<?xml version="1.0" encoding="UTF-8"?>'
+        '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">'
+        f"{body}</urlset>",
+        media_type="application/xml")
+
+
+def _inject_meta(html: str, title: str, description: str,
+                 canonical: str) -> str:
+    import html as _html
+    import json as _json
+    t = _html.escape(title, quote=True)
+    d = _html.escape(description, quote=True)
+    c = _html.escape(canonical, quote=True)
+    ld = _json.dumps({
+        "@context": "https://schema.org",
+        "@type": "WebApplication",
+        "name": title.split(" · ")[0],
+        "description": description,
+        "url": canonical,
+        "applicationCategory": "UtilitiesApplication",
+        "operatingSystem": "Any",
+        "offers": {"@type": "Offer", "price": "0",
+                   "priceCurrency": "INR"},
+    })
+    meta = (
+        f'<meta name="description" content="{d}" />'
+        f'<meta property="og:title" content="{t}" />'
+        f'<meta property="og:description" content="{d}" />'
+        '<meta property="og:type" content="website" />'
+        f'<meta property="og:url" content="{c}" />'
+        '<meta name="twitter:card" content="summary" />'
+        f'<link rel="canonical" href="{c}" />'
+        f'<script type="application/ld+json">{ld}</script>')
+    html = re.sub(r"<title>.*?</title>", f"<title>{t}</title>", html,
+                  count=1, flags=re.S)
+    html = re.sub(r'<meta name="description"[^>]*>', "", html, count=1)
+    return html.replace("</head>", meta + "</head>", 1)
+
+
+@app.get("/tools/{tool_id}")
+def tool_landing(tool_id: str, request: Request):
+    """Ad/SEO landing page for one tool (SPA + injected meta)."""
+    entry = TOOL_SEO.get(tool_id)
+    if entry is None:
+        raise HTTPException(404, "Tool not found.")
+    name, blurb = entry
+    title = f"{name} Online Free · Wersely"
+    description = (f"{blurb} Free online {name.lower()} tool by "
+                   "Wersely — no account needed, files processed "
+                   "privately and auto-deleted.")
+    canonical = f"{_site_base(request)}/tools/{tool_id}"
+    index = Path(STATIC_DIR) / "index.html" if STATIC_DIR else None
+    if index is not None and index.is_file():
+        return HTMLResponse(_inject_meta(
+            index.read_text(encoding="utf-8"), title, description,
+            canonical))
+    # No built frontend (API-only dev): minimal honest landing stub,
+    # still carrying full OG/canonical/JSON-LD meta.
+    stub = ("<!doctype html><html lang=\"en\"><head>"
+            "<meta charset=\"utf-8\" /><title>Wersely</title>"
+            '<meta name="description" content="" /></head><body>'
+            f"<h1>{name}</h1><p>{description}</p>"
+            f'<p><a href="/#/tool/{tool_id}">Open {name} on Wersely</a></p>'
+            "</body></html>")
+    return HTMLResponse(_inject_meta(stub, title, description, canonical))
+
+
+@app.get("/")
+def home_landing(request: Request):
+    """Homepage with canonical/OG meta injected (when frontend built)."""
+    index = Path(STATIC_DIR) / "index.html" if STATIC_DIR else None
+    if index is not None and index.is_file():
+        return HTMLResponse(_inject_meta(
+            index.read_text(encoding="utf-8"),
+            "Wersely — Your Documents. Perfectly Handled.",
+            "Merge, compress, convert, organize and secure PDFs in one "
+            "calm, private workspace. Free PDF tools, no account needed.",
+            f"{_site_base(request)}/"))
+    return JSONResponse({"ok": True, "app": APP_NAME,
+                         "health": "/api/health"})
 
 
 # ------------------------------------------------- serve built frontend

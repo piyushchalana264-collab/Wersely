@@ -21,6 +21,10 @@ import { Avatar, CelebrationOverlay, GreetingPanel, MemeCard, VibeToggle, usePro
 import { celebrateTool, recordMerge } from './personal';
 import { BackgroundStudio, SiteBackground, openBackgroundStudio } from './BackgroundStudio';
 import { CopyrightSection, PrivacySection, RulesSection, TermsSection } from './Legal';
+import {
+  analyticsConsent, fetchPublicConfig, initAnalytics,
+  setAnalyticsConsent, trackingConfigured, type PublicConfig,
+} from './analytics';
 
 const ICONS: Record<string, React.ComponentType<{ className?: string }>> = {
   merge: Combine, split: Scissors, organize: Layers, 'remove-pages': Trash2,
@@ -113,9 +117,36 @@ function useHashRoute(): Route {
   }, []);
   const route = parseRoute(hash);
   useEffect(() => {
-    document.title = route.page === 'tool'
-      ? `${toolById(route.id)?.name || 'Tool'} · Wersely`
+    const tool = route.page === 'tool' ? toolById(route.id) : undefined;
+    const title = tool
+      ? `${tool.name} Online Free · Wersely`
       : TITLES[route.page];
+    document.title = title;
+    const description = tool
+      ? `${tool.blurb} Free online ${tool.name.toLowerCase()} tool by Wersely — no account needed, files processed privately and auto-deleted.`
+      : 'Wersely — merge, compress, convert, organize and secure PDFs in one calm, private workspace. No account needed.';
+    const canonicalPath = tool ? `/tools/${tool.id}` : '/';
+    const canonical = `${window.location.origin}${canonicalPath}`;
+    const setMeta = (selector: string, attr: string, value: string) => {
+      let el = document.head.querySelector<HTMLMetaElement | HTMLLinkElement>(selector);
+      if (!el) {
+        el = document.createElement(selector.startsWith('link') ? 'link' : 'meta');
+        const nameMatch = selector.match(/\[(?:name|property)="([^"]+)"/);
+        if (nameMatch) {
+          el.setAttribute(selector.includes('property=') ? 'property' : 'name', nameMatch[1]);
+        }
+        if (selector.startsWith('link')) el.setAttribute('rel', 'canonical');
+        document.head.appendChild(el);
+      }
+      el.setAttribute(attr, value);
+    };
+    setMeta('meta[name="description"]', 'content', description);
+    setMeta('meta[property="og:title"]', 'content', title);
+    setMeta('meta[property="og:description"]', 'content', description);
+    setMeta('meta[property="og:type"]', 'content', 'website');
+    setMeta('meta[property="og:url"]', 'content', canonical);
+    setMeta('meta[name="twitter:card"]', 'content', 'summary');
+    setMeta('link[rel="canonical"]', 'href', canonical);
   }, [route.page, route.page === 'tool' ? route.id : '']);
   return route;
 }
@@ -346,7 +377,7 @@ const FAQS = [
   ['What happens to my files?', 'Files are processed in a private temporary folder and deleted automatically. Download links work once and expire within minutes. Your documents are never used for training and never kept as an archive.'],
   ['Is the free plan really free?', 'Yes — merging, splitting, organizing, basic compression and image conversion are free, with no forced watermark on your output.'],
   ['How accurate is PDF to Word?', 'It is an honest text-based extraction: words and page breaks are preserved, but exact layout and styling are not. We label it that way instead of pretending otherwise.'],
-  ['Are Friends & Chat live?', 'Yes — Friends & Chat is live now in this deployed edition, not coming soon. Create a free Social profile, send or accept friend requests, chat with unlimited messages that disappear after 24 hours, and make audio-only voice calls to accepted friends (peer-to-peer, never recorded by Wersely). Message popups can alert you on any page, with optional sound, browser notifications, and a hide-preview privacy toggle.'],
+  ['Are Friends & Chat live?', 'Yes — Friends & Chat is live now in this deployed edition, not coming soon. Create a free Social profile, send or accept friend requests, chat with unlimited messages that disappear after 24 hours, make audio-only voice calls to accepted friends (live now, peer-to-peer, never recorded by Wersely), and use live group chat with accepted friends (reactions, popups, unread counts, 24-hour disappearing messages). Video calls are coming soon — concept preview only, not live yet. Message popups can alert you on any page, with optional sound, browser notifications, and a hide-preview privacy toggle. Chat also has a full emoji picker, and your earned character DP gently animates (toggle in settings).'],
   ['Is Wersely Social safe?', 'Creating a free Social profile is optional (username + password, no email; add a bio and stay open to add friends only if you want). Chat is friends-only after a request is accepted, with unlimited messages, and messages disappear after 24 hours (deleted 24 hours after sending, for both people; screenshots cannot be recalled). Chat has a best-effort screenshot shield (blanks on focus loss/print, PrintScreen blanking, copy lock, viewer watermark), but a browser can’t fully block screenshots and the other person could photograph their screen. Offensive content, phone numbers (any region), emails, bank/OTP/ID details and illegal activity are blocked on the server before delivery, with strikes and mutes for repeat violations. Social handles can be exchanged only when both people consent. Automated filtering is not perfect, so block and report are always available. Wersely provides these safety tools but cannot guarantee any user’s identity, behaviour or safety, on or off Wersely — you are responsible for your own actions and decisions when socialising: who you accept, what you share, and any off-platform contact. Never share phone, password, OTP, money or address; block and report if anything feels wrong.'],
   ['What are streaks, coins, badges and the daily puzzle?', 'A fun layer on your free Social profile: daily streaks for activity, fun-only Wersely coins (no cash value, never sold) for merges/tools/check-ins, badges like Night Owl and Social Star, a server-decided daily spin wheel, and coin unlocks for cosmetic accents/frames/character tokens. The daily hard puzzle is one of 1000 original generated questions — same for everyone, timed, one attempt, coins and leaderboard points for correct answers. Guests keep a local-only fallback in their browser.'],
   ['What is listen together, anonymous questions, compliments and confessions?', 'Listen together plays built-in original Wersely generated tracks in sync with an accepted friend (host controls playback; no copyrighted music or external links). The anonymous question box is opt-in: askers are anonymous to you, but their account is stored server-side so abuse can be reported/blocked. Daily compliments are anonymous to the receiver, one per friend per day. The confessions wall is anonymous publicly, safety-filtered, and posts auto-delete after 24 hours. Message reactions disappear with their message after 24 hours.'],
@@ -512,7 +543,7 @@ function Home() {
             ['🧰', `${TOOLS.length} working PDF tools`, 'Organize, compress, convert, edit, secure, OCR, compare — each tool really processes your file.', '#/tools', 'Browse tools'],
             ['🔒', 'Privacy by architecture', 'Temporary processing, auto-delete, one-time download links. Documents are never kept or trained on.', '#/privacy', 'How privacy works'],
             ['🎴', 'Characters & ranks', 'Every 2 merges earns an original anime character for your collection and DP.', '#/characters', 'Meet the characters'],
-            ['🤝', 'Friends, safely', 'Optional free Social profile, unlimited friends-only chat + voice calls, messages disappear after 24 hours, GIFs only, personal-data blocking.', '#/friends', 'Open Friends'],
+            ['🤝', 'Friends, safely', 'Optional free Social profile, unlimited friends-only chat + group chat + voice calls (live), messages disappear after 24 hours, emojis + GIFs only, personal-data blocking. Video calls coming soon.', '#/friends', 'Open Friends'],
           ].map(([emoji, name, blurb, href, cta]) => (
             <a key={name} href={href} className="group rounded-2xl border border-ink/5 bg-white p-4 shadow-card transition duration-200 hover:-translate-y-0.5 hover:border-ink/20 hover:shadow-lift focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent">
               <p className="text-2xl" aria-hidden><span className="emoji-float inline-block">{emoji}</span></p>
@@ -552,10 +583,10 @@ function Home() {
         <a href="#/friends" className="mt-5 flex flex-wrap items-center gap-3 rounded-2xl border border-emerald-500/30 bg-emerald-500/10 p-4 shadow-card transition hover:border-emerald-500/60">
           <span className="rounded-full bg-emerald-600 px-2.5 py-1 text-[10px] font-bold uppercase tracking-wider text-white">Live now</span>
           <span className="font-semibold tracking-tight">🤝 Friends &amp; Chat</span>
-          <span className="text-sm text-ink/60">Free Social profile, unlimited chat + voice calls, reactions, listen-together, streaks/coins/puzzle, anonymous questions/compliments/confessions, teams — open it today.</span>
+          <span className="text-sm text-ink/60">Free Social profile, unlimited chat + group chat + voice calls (live), emoji picker, animated DP characters, reactions, listen-together, streaks/coins/puzzle, anonymous questions/compliments/confessions, teams — open it today. Video calls are coming soon.</span>
         </a>
         <div className="mt-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
-          {[['📹','Video calls'],['⭕','Stories'],['👥','Group chat'],['📸','PDF scanner']].map(([emoji,name]) => (
+          {[['📹','Video calls'],['⭕','Stories'],['📸','PDF scanner'],['📱','Mobile apps']].map(([emoji,name]) => (
             <a key={name} href="#/coming-soon" className="relative rounded-2xl border border-dashed border-ink/15 bg-white/80 p-4 shadow-card transition hover:border-accent/50">
               <span className="absolute right-3 top-3 rounded-full bg-accent-soft px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider text-accent">Soon</span>
               <p className="text-2xl" aria-hidden><span className="emoji-float inline-block">{emoji}</span></p>
@@ -642,33 +673,220 @@ function CharactersPage() {
 }
 
 function PricingPage() {
+  const [plans, setPlans] = useState<{ tier: string; name: string; price_inr: number; days: number }[]>([
+    { tier: 'premium', name: 'Premium', price_inr: 149, days: 30 },
+    { tier: 'ultra', name: 'Ultra', price_inr: 399, days: 30 },
+  ]);
+  const [configured, setConfigured] = useState(false);
+  const [testMode, setTestMode] = useState(false);
+  const [myTier, setMyTier] = useState<string | null>(null);
+  const [until, setUntil] = useState<number | null>(null);
+  const [busy, setBusy] = useState('');
+  const [notice, setNotice] = useState('');
+  const [invoices, setInvoices] = useState<{ id: number; tier: string; amount_inr: number; status: string; receipt_no: string; razorpay_payment_id: string | null; created_at: number }[]>([]);
+  const signedIn = Boolean(localStorage.getItem('wersely-social-token'));
+
+  const load = () => {
+    const token = localStorage.getItem('wersely-social-token');
+    fetch('/api/social/billing/plans', {
+      headers: token ? { Authorization: `Bearer ${token}` } : {},
+    }).then((r) => r.json()).then((d) => {
+      if (d.plans) setPlans(d.plans);
+      setConfigured(Boolean(d.configured));
+      setTestMode(Boolean(d.test_mode));
+      if (d.me) { setMyTier(d.me.tier); setUntil(d.me.premium_until); }
+    }).catch(() => { /* honest defaults stay */ });
+    if (token) {
+      fetch('/api/social/billing/invoices', {
+        headers: { Authorization: `Bearer ${token}` },
+      }).then((r) => r.json()).then((d) => setInvoices(d.invoices || []))
+        .catch(() => setInvoices([]));
+    }
+  };
+  useEffect(load, []);
+
+  const pay = async (tier: string) => {
+    const token = localStorage.getItem('wersely-social-token');
+    if (!token) {
+      setNotice('Create your free Wersely account first (Friends page) — Premium attaches to your username.');
+      return;
+    }
+    setBusy(tier); setNotice('');
+    try {
+      const res = await fetch('/api/social/billing/order', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+        body: JSON.stringify({ tier }),
+      });
+      const order = await res.json();
+      if (!res.ok) throw new Error(order.detail || 'Could not start checkout.');
+      await new Promise<void>((resolve, reject) => {
+        if ((window as unknown as { Razorpay?: unknown }).Razorpay) { resolve(); return; }
+        const script = document.createElement('script');
+        script.src = 'https://checkout.razorpay.com/v1/checkout.js';
+        script.onload = () => resolve();
+        script.onerror = () => reject(new Error('Could not load Razorpay Checkout. Check your connection and retry — no charge was made.'));
+        document.body.appendChild(script);
+      });
+      const RazorpayCtor = (window as unknown as {
+        Razorpay: new (opts: Record<string, unknown>) => { open: () => void };
+      }).Razorpay;
+      const checkout = new RazorpayCtor({
+        key: order.key_id,
+        amount: order.amount,
+        currency: order.currency,
+        name: order.name,
+        description: order.description,
+        order_id: order.order_id,
+        prefill: order.prefill,
+        theme: { color: '#e4572e' },
+        modal: { ondismiss: () => { setBusy(''); setNotice('Checkout closed — no charge was made.'); } },
+        handler: async (resp: { razorpay_order_id: string; razorpay_payment_id: string; razorpay_signature: string }) => {
+          try {
+            const vres = await fetch('/api/social/billing/verify', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+              body: JSON.stringify(resp),
+            });
+            const v = await vres.json();
+            if (!vres.ok) throw new Error(v.detail || 'Verification failed.');
+            setMyTier(v.tier); setUntil(v.premium_until);
+            setNotice(`🎉 ${v.tier === 'ultra' ? 'Ultra' : 'Premium'} is active on your account. Verified badge + premium DP frame unlocked!`);
+            load();
+          } catch (e) {
+            setNotice(e instanceof Error ? e.message : 'Verification failed.');
+          } finally { setBusy(''); }
+        },
+      });
+      checkout.open();
+    } catch (e) {
+      setBusy('');
+      setNotice(e instanceof Error ? e.message : 'Checkout failed — no charge was made.');
+    }
+  };
+
+  const cancel = async () => {
+    const token = localStorage.getItem('wersely-social-token');
+    if (!token) return;
+    const res = await fetch('/api/social/billing/cancel', {
+      method: 'POST', headers: { Authorization: `Bearer ${token}` },
+    });
+    const d = await res.json().catch(() => ({}));
+    setNotice(d.message || d.detail || 'Done.');
+    load();
+  };
+
+  const planCard = (tier: string, blurb: string, features: string[], highlight: boolean) => {
+    const plan = plans.find((p) => p.tier === tier);
+    const price = plan?.price_inr ?? (tier === 'ultra' ? 399 : 149);
+    return (
+      <div className={`rounded-2xl border p-5 shadow-card ${highlight ? 'border-accent/40 bg-accent-soft/40' : 'border-ink/5 bg-white'}`}>
+        <p className="font-semibold">{tier === 'ultra' ? 'Ultra 👑' : 'Premium ⭐'}</p>
+        <p className="mt-1 text-sm text-ink/55">{blurb}</p>
+        <p className="mt-2 font-display text-3xl font-semibold">₹{price}<span className="text-base font-normal text-ink/45"> / month</span></p>
+        <ul className="mt-5 space-y-2.5 text-sm text-ink/65">
+          {features.map((f) => <li key={f} className="flex gap-2"><Check className="mt-0.5 h-4 w-4 shrink-0 text-accent" />{f}</li>)}
+        </ul>
+        <button type="button" disabled={busy === tier || !configured}
+          onClick={() => pay(tier)}
+          className="mt-7 block w-full rounded-full bg-ink py-2.5 text-center text-sm font-semibold text-paper transition hover:bg-accent disabled:opacity-50">
+          {busy === tier ? 'Opening Razorpay…' : myTier === tier ? 'Extend 30 days' : `Get ${tier === 'ultra' ? 'Ultra' : 'Premium'} · UPI / Cards`}
+        </button>
+      </div>
+    );
+  };
+
   return (
     <main className="page-in">
       <div className="mx-auto max-w-6xl px-4 pt-6 sm:px-5">
         <Breadcrumbs trail={[['Home', '#/'], ['Pricing']]} />
       </div>
-      {/* Pricing */}
       <section id="pricing" className="mx-auto max-w-6xl scroll-mt-20 px-4 pb-10 sm:px-5">
         <h2 className="text-center font-display text-3xl font-semibold tracking-tight">Simple, honest pricing</h2>
-        <p className="mt-3 text-center text-ink/55">The free tier is genuinely useful. Paid plans are coming soon — no fake checkout today.</p>
+        <p className="mt-3 text-center text-ink/55">
+          Core PDF tools and Friends &amp; Chat stay free. Premium/Ultra are optional,
+          paid securely via Razorpay (UPI, cards, netbanking, wallets) — one-time
+          monthly purchase, no auto-debit.
+        </p>
+        {testMode && (
+          <p className="mx-auto mt-4 max-w-xl rounded-2xl bg-gold/15 px-4 py-3 text-center text-sm font-medium">
+            🧪 Test mode — Razorpay test keys are active. Use test UPI/cards; no real money moves.
+          </p>
+        )}
+        {!configured && (
+          <p className="mx-auto mt-4 max-w-xl rounded-2xl bg-ink/5 px-4 py-3 text-center text-sm text-ink/60">
+            Payments are not configured on this server yet (Razorpay keys pending) — checkout
+            buttons activate once the owner adds them. No fake checkout.
+          </p>
+        )}
+        {myTier && (
+          <p className="mx-auto mt-4 max-w-xl rounded-2xl bg-accent-soft px-4 py-3 text-center text-sm font-medium">
+            ✓ You are {myTier === 'ultra' ? 'Ultra' : 'Premium'}
+            {until ? ` until ${new Date(until * 1000).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' })}` : ''}.
+            {' '}<button type="button" onClick={cancel} className="underline">Cancel renewal</button>
+          </p>
+        )}
+        {notice && <p className="mx-auto mt-4 max-w-xl rounded-2xl bg-white px-4 py-3 text-center text-sm shadow-card" role="status">{notice}</p>}
+        {!signedIn && (
+          <p className="mt-4 text-center text-sm text-ink/55">
+            Premium attaches to your free Wersely username — <a className="font-semibold text-accent underline" href="#/friends">create it on the Friends page</a> first.
+          </p>
+        )}
         <div className="mt-6 grid gap-3 md:grid-cols-3">
-          {[
-            { name: 'Free', price: '$0', cta: 'Start free', features: ['Merge, split & organize PDFs', 'Basic compression', 'JPG ⇄ PDF conversion', 'Page organizer tools', 'No forced watermark'] },
-            { name: 'Pro', price: 'Soon', cta: 'Coming soon', features: ['Higher file-size limits', 'Batch processing', 'Advanced compression', 'OCR & advanced editing', 'Faster processing queue'] },
-            { name: 'Business', price: 'Soon', cta: 'Coming soon', features: ['Higher usage limits', 'Team accounts', 'Centralized billing', 'Priority processing', 'Business controls'] },
-          ].map((plan, i) => (
-            <div key={plan.name} className={`rounded-2xl border p-5 shadow-card ${i === 1 ? 'border-accent/30 bg-accent-soft/40' : 'border-ink/5 bg-white'}`}>
-              <p className="font-semibold">{plan.name}</p>
-              <p className="mt-2 font-display text-3xl font-semibold">{plan.price}{plan.price === '$0' && <span className="text-base font-normal text-ink/45"> / forever</span>}</p>
-              <ul className="mt-6 space-y-2.5 text-sm text-ink/65">
-                {plan.features.map((f) => <li key={f} className="flex gap-2"><Check className="mt-0.5 h-4 w-4 shrink-0 text-accent" />{f}</li>)}
-              </ul>
-              <a href="#/tools" className={`mt-7 block rounded-full py-2.5 text-center text-sm font-semibold ${i === 0 ? 'bg-ink text-paper hover:bg-accent' : 'border border-ink/10 bg-white text-ink/60'}`}>{plan.cta}</a>
-            </div>
-          ))}
+          <div className="rounded-2xl border border-ink/5 bg-white p-5 shadow-card">
+            <p className="font-semibold">Free</p>
+            <p className="mt-1 text-sm text-ink/55">Everything essential, forever.</p>
+            <p className="mt-2 font-display text-3xl font-semibold">₹0<span className="text-base font-normal text-ink/45"> / forever</span></p>
+            <ul className="mt-5 space-y-2.5 text-sm text-ink/65">
+              {['All core PDF tools', 'Friends, chat, voice & group chat', 'Characters, coins & daily puzzle', 'No forced watermark', 'No account needed for tools'].map((f) => (
+                <li key={f} className="flex gap-2"><Check className="mt-0.5 h-4 w-4 shrink-0 text-accent" />{f}</li>
+              ))}
+            </ul>
+            <a href="#/tools" className="mt-7 block rounded-full border border-ink/10 bg-white py-2.5 text-center text-sm font-semibold text-ink/70">Start free</a>
+          </div>
+          {planCard('premium', 'For power users who live in Wersely.', [
+            'Verified badge ✓ on your profile',
+            'Premium animated DP frame',
+            '2× Wersely coins on activity',
+            'Bigger limits — groups up to 100 members, 10 teams',
+            'Everything in Free',
+          ], true)}
+          {planCard('ultra', 'The full golden treatment.', [
+            'Everything in Premium',
+            'Ultra verified badge + golden DP frame',
+            '2× Wersely coins on activity',
+            'Highest group/team limits',
+            'Support Wersely’s future 💛',
+          ], false)}
         </div>
-      </section>
 
+        <div className="mx-auto mt-8 max-w-3xl rounded-2xl border border-ink/5 bg-white p-5 text-sm leading-relaxed text-ink/65 shadow-card">
+          <h3 className="font-display text-lg font-semibold text-ink">Refund &amp; cancellation policy</h3>
+          <ul className="mt-3 list-disc space-y-1.5 pl-5">
+            <li>One-time monthly purchase (30 days). Wersely never auto-debits — renew only when you choose.</li>
+            <li>Cancel renewal anytime above; your plan stays active until its expiry date.</li>
+            <li>Duplicate charges, or money deducted but plan not activated: contact support with your Razorpay payment id — we will activate your plan or refund in full.</li>
+            <li>Failed payments where money was debited are auto-refunded by Razorpay/your bank, usually within 5–7 business days.</li>
+            <li>An activated plan is generally non-refundable for the period used, except where consumer law requires otherwise.</li>
+            <li>Payments are processed by Razorpay; Wersely never sees or stores your card/UPI credentials.</li>
+          </ul>
+        </div>
+
+        {invoices.length > 0 && (
+          <div className="mx-auto mt-6 max-w-3xl rounded-2xl border border-ink/5 bg-white p-5 shadow-card">
+            <h3 className="font-display text-lg font-semibold">Your receipts</h3>
+            <ul className="mt-3 divide-y divide-ink/5 text-sm">
+              {invoices.map((inv) => (
+                <li key={inv.id} className="flex flex-wrap items-center justify-between gap-2 py-2.5">
+                  <span>{inv.tier === 'ultra' ? 'Ultra' : 'Premium'} · ₹{inv.amount_inr} · {new Date(inv.created_at * 1000).toLocaleDateString('en-IN')}</span>
+                  <span className="text-ink/50">{inv.receipt_no}{inv.razorpay_payment_id ? ` · ${inv.razorpay_payment_id}` : ''}</span>
+                  <span className={`rounded-full px-2 py-0.5 text-xs font-semibold ${inv.status === 'paid' ? 'bg-green-100 text-green-700' : 'bg-ink/5 text-ink/50'}`}>{inv.status}</span>
+                </li>
+              ))}
+            </ul>
+          </div>
+        )}
+      </section>
       <FaqSection />
     </main>
   );
@@ -806,22 +1024,6 @@ function ConceptPreview({ kind }: { kind: string }) {
       </div>
     );
   }
-  if (kind === 'group-chat') {
-    return (
-      <div aria-hidden className="relative h-40 overflow-hidden rounded-2xl bg-paper p-3">
-        <p className="text-xs font-bold">👥 Weekend Crew · 6 friends</p>
-        <div className="concept-pop mt-2 w-3/4 rounded-2xl rounded-bl-md bg-white px-3 py-2 text-xs shadow-card">
-          🎴 Aisha: merged the trip PDFs!
-        </div>
-        <div className="concept-pop ml-auto mt-2 w-3/4 rounded-2xl rounded-br-md bg-ink px-3 py-2 text-xs text-paper shadow-card" style={{ animationDelay: '1.2s' }}>
-          You: legend 🔥❤️😂
-        </div>
-        <p className="concept-typing mt-2 text-xs text-ink/45">
-          Rohan is typing<span>.</span><span>.</span><span>.</span>
-        </p>
-      </div>
-    );
-  }
   return (
     <div aria-hidden className="relative h-40 overflow-hidden rounded-2xl bg-gradient-to-br from-emerald-100 to-teal-200">
       <div className="absolute left-1/2 top-4 h-32 w-24 -translate-x-1/2 rotate-[-3deg] rounded-md bg-white p-2 shadow-lift">
@@ -890,11 +1092,9 @@ function NotifyMeButton({ featureId }: { featureId: string }) {
 function ComingSoonPage() {
   const previews: Array<[string, string, string, string]> = [
     ['video-calls', '📹', 'Video calls',
-      'Face-to-face with accepted friends, same safety rules as voice calls.'],
+      'Coming soon (concept preview only — not live yet). Face-to-face with accepted friends, same safety rules as live voice calls.'],
     ['stories', '⭕', 'Stories / status',
       'DP ring, status and moments that disappear in 24 hours.'],
-    ['group-chat', '👥', 'Group chat',
-      'Friend groups with reactions — still 24-hour disappearing.'],
     ['pdf-scanner', '📸', 'PDF scanner',
       'Phone camera to clean PDF with auto-crop and straightening.'],
   ];
@@ -917,7 +1117,7 @@ function ComingSoonPage() {
         <a href="#/friends" className="mt-6 flex flex-wrap items-center gap-3 rounded-2xl border border-emerald-500/30 bg-emerald-500/10 p-5 shadow-card transition hover:border-emerald-500/60">
           <span className="rounded-full bg-emerald-600 px-2.5 py-1 text-[10px] font-bold uppercase tracking-wider text-white">Live now</span>
           <span className="font-semibold tracking-tight">🤝 Friends &amp; Chat is already live</span>
-          <span className="text-sm text-ink/60">Not coming soon — chat, voice calls, reactions, listen-together, streaks/coins/puzzle, anonymous questions/compliments/confessions and team workspaces are live today.</span>
+          <span className="text-sm text-ink/60">Not coming soon — chat, group chat, voice calls, emoji picker, animated DPs, reactions, listen-together, streaks/coins/puzzle, anonymous questions/compliments/confessions and team workspaces are live today. Video calls below are coming soon.</span>
         </a>
         <div className="mt-7 grid gap-4 sm:grid-cols-2">
           {previews.map(([id, emoji, name, blurb]) => (
@@ -1075,7 +1275,7 @@ function ToolPage({ tool }: { tool: Tool }) {
           window.dispatchEvent(new CustomEvent('wersely-game'));
         }
       } catch { /* gamification is optional */ }
-      if (!data.download_url) celebrateTool(tool.name);
+      celebrateTool(tool.name); // every tool + tool_complete event
       try {
         const recent = JSON.parse(localStorage.getItem('wersely-recent') || '[]');
         localStorage.setItem('wersely-recent', JSON.stringify([{ tool: tool.id, at: new Date().toISOString() }, ...recent].slice(0, 10)));
@@ -1247,6 +1447,40 @@ function ToolPage({ tool }: { tool: Tool }) {
   );
 }
 
+function AnalyticsConsentBanner() {
+  const [cfg, setCfg] = useState<PublicConfig | null>(null);
+  const [choice, setChoice] = useState(() => analyticsConsent());
+  useEffect(() => { fetchPublicConfig().then(setCfg).catch(() => {}); }, []);
+  // No banner (and no tracking) until the owner configures GA4/Ads IDs.
+  if (!trackingConfigured(cfg) || choice !== null) return null;
+  const decide = (granted: boolean) => {
+    setAnalyticsConsent(granted);
+    setChoice(granted ? 'granted' : 'denied');
+  };
+  return (
+    <div role="dialog" aria-label="Analytics consent"
+      className="fixed bottom-4 left-1/2 z-[90] w-[min(94vw,520px)] -translate-x-1/2 rounded-3xl border border-ink/10 bg-white p-5 shadow-lift">
+      <p className="text-sm font-semibold">🍪 Analytics &amp; ads cookies</p>
+      <p className="mt-1 text-xs leading-relaxed text-ink/60">
+        With your permission, Wersely uses Google Analytics / Google Ads
+        measurement to understand which PDF tools people complete. Your
+        documents are never tracked or shared. Decline and everything
+        still works exactly the same.
+      </p>
+      <div className="mt-3 flex gap-2">
+        <button type="button" onClick={() => decide(true)}
+          className="min-h-[44px] flex-1 rounded-full bg-ink py-2.5 text-sm font-semibold text-paper transition hover:bg-accent active:scale-95">
+          Accept
+        </button>
+        <button type="button" onClick={() => decide(false)}
+          className="min-h-[44px] flex-1 rounded-full border border-ink/15 bg-white py-2.5 text-sm font-semibold transition hover:border-ink/40 active:scale-95">
+          Decline
+        </button>
+      </div>
+    </div>
+  );
+}
+
 export default function App() {
   const route = useHashRoute();
   const profile = useProfile();
@@ -1262,6 +1496,7 @@ export default function App() {
   useEffect(() => {
     document.documentElement.dataset.vibe = profile.vibe;
   }, [profile.vibe]);
+  useEffect(() => { initAnalytics(); }, []);
   const tool = route.page === 'tool' ? toolById(route.id) : undefined;
   return (
     <div className="relative flex min-h-screen min-h-[100dvh] flex-col">
@@ -1294,6 +1529,7 @@ export default function App() {
         <Footer />
       </div>
       <BackgroundStudio />
+      <AnalyticsConsentBanner />
       <CelebrationOverlay />
       {hasSocial && (
         <Suspense fallback={null}>

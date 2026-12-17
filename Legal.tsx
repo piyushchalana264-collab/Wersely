@@ -28,7 +28,9 @@ export function RulesSection() {
       <h3 className="font-semibold text-ink">✅ Allowed</h3>
       <ul className="mt-2 list-disc space-y-1.5 pl-5">
         <li>Kind chat with accepted friends, from any region — unlimited messages, text + GIFs from the built-in original Wersely GIF picker. <strong>Messages disappear after 24 hours</strong> (deleted 24 hours after sending, for both people; friends and accounts remain).</li>
-        <li><strong>Audio-only voice calls</strong> with accepted friends — peer-to-peer, ringing stops after 45 seconds, and Wersely never records or monitors calls. Blocked users cannot call you.</li>
+        <li><strong>Audio-only voice calls (live now)</strong> with accepted friends — peer-to-peer, ringing stops after 45 seconds, and Wersely never records or monitors calls. Blocked users cannot call you. <strong>Video calls are coming soon</strong> (concept preview only — not live yet).</li>
+        <li><strong>Group chat (live now)</strong> with accepted friends — create a group, owner/admins manage members, text + emojis + built-in GIFs, reactions, popups and unread counts, messages disappear after 24 hours, and the same safety blocking as 1:1 chat. Blocking/reporting stay individual: a blocked person’s group messages stay hidden from you.</li>
+        <li>Full <strong>emoji picker</strong> in chat and an <strong>animated DP character</strong> (your earned character gently moves; toggle in settings, reduced-motion respected).</li>
         <li>Message popups on any page when a friend messages you (tap to open the chat), with optional sound, optional browser notifications, and a hide-preview privacy toggle in your Friends profile.</li>
         <li>A short public bio and being listed in People, only while you choose to be open to add friends (turn it off anytime to hide and stop new requests; existing friends/chat unaffected).</li>
         <li>Sharing a social handle only through Exchange socials, when both agree.</li>
@@ -49,7 +51,7 @@ export function RulesSection() {
         they expire; report/moderation metadata (who, when, category, strikes)
         is kept for safety without retaining the deleted message text.
       </p>
-      <h3 className="mt-5 font-semibold text-ink">📞 Voice calls</h3>
+      <h3 className="mt-5 font-semibold text-ink">📞 Voice calls (live) · 📹 Video calls (coming soon)</h3>
       <p className="mt-2">
         Calls are <strong>audio-only and peer-to-peer</strong> between accepted
         friends; Wersely only relays the connection setup after checking
@@ -150,12 +152,27 @@ export function TermsSection() {
       call feels wrong. Microphone access is requested by your browser
       only when you start or accept a call.</li>
     <li><strong>Coins, badges, streaks, spins and puzzle points</strong> are a
-      fun layer with no cash or real-world value; they cannot be bought, sold
+      fun layer with no cash or real-world value; coins themselves cannot be bought, sold
       or transferred and may be adjusted if abused. Anonymous features hide
       your identity from other users but store your account server-side for
       abuse handling; you are responsible for what you ask, compliment,
       confess or announce. Teams share announcements/activity counts only —
       never document storage.</li>
+    <li><strong>Premium (₹149/month) &amp; Ultra (₹399/month)</strong> are
+      optional paid plans via Razorpay (UPI, cards, netbanking, wallets) —
+      a one-time monthly purchase for 30 days with <strong>no auto-debit</strong>.
+      Cancel renewal anytime on the Pricing page; access continues until
+      expiry. Benefits: verified badge, premium animated DP frame, 2×
+      activity coins and bigger group/team limits. Core PDF tools and
+      Friends &amp; Chat stay free.</li>
+    <li><strong>Refunds:</strong> duplicate charges, or money deducted but
+      your plan did not activate — contact support with the Razorpay
+      payment id for activation or a full refund. Failed payments where
+      money was debited are auto-refunded by Razorpay/your bank (usually
+      5–7 business days). An activated plan is generally non-refundable
+      for the period used, except where consumer law requires otherwise.
+      Wersely never sees or stores card/UPI credentials; Razorpay
+      processes payments.</li>
     <li>Exchange socials records both users’ consent, timestamps and terms version.
       Either person can decline or revoke. Wersely does not verify identity.</li>
     <li>Only upload wallpapers and files you have the rights to use. Your content

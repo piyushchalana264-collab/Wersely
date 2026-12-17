@@ -256,6 +256,28 @@ body, _ = download(post("/api/tools/repair", [("file", F("a.pdf", PDF_A))]))
 r = client.get(body["download_url"])
 check("download token is one-time", r.status_code == 404)
 
+
+# SEO / Google Ads preparation
+r = client.get("/api/config/public")
+check("public config has no fake ad IDs", r.status_code == 200
+      and r.json()["ga4_id"] == "" and r.json()["google_ads_id"] == "")
+r = client.get("/robots.txt")
+check("robots.txt", r.status_code == 200
+      and "Sitemap:" in r.text and "Disallow: /api/" in r.text)
+r = client.get("/sitemap.xml")
+check("sitemap lists tool landings", r.status_code == 200
+      and "/tools/merge" in r.text and "/tools/compress" in r.text)
+r = client.get("/tools/merge")
+check("tool landing meta", r.status_code == 200
+      and "Merge PDF Online Free" in r.text
+      and 'rel="canonical"' in r.text and "og:title" in r.text
+      and "application/ld+json" in r.text)
+r = client.get("/tools/nope")
+check("unknown tool landing 404", r.status_code == 404)
+r = client.get("/")
+check("home landing", r.status_code == 200)
+
+
 print(f"\n{len(PASS)} passed, {len(FAIL)} failed, skipped: {SKIP or 'none'}")
 if FAIL:
     print("FAILED:", FAIL)

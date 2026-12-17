@@ -82,7 +82,7 @@ BURST_PER_MINUTE = int(os.getenv("SOCIAL_BURST_PER_MINUTE", "30"))
 SESSION_DAYS = int(os.getenv("SOCIAL_SESSION_DAYS", "30"))
 MUTE_DURATIONS = [3600, 86400, 7 * 86400]  # 1h, 24h, 7d (escalating)
 SEVERE_MUTE_SECONDS = int(os.getenv("SOCIAL_SEVERE_MUTE_DAYS", "30")) * 86400
-TERMS_VERSION = "2026-12-18.2"
+TERMS_VERSION = "2026-12-18.4"
 MESSAGE_TTL_SECONDS = 24 * 3600  # messages disappear after 24 hours
 MESSAGE_CLEANUP_SECONDS = int(
     os.getenv("SOCIAL_MESSAGE_CLEANUP_SECONDS", "3600"))
@@ -189,6 +189,22 @@ def _purge_expired_messages(conn: sqlite3.Connection,
         "(SELECT id FROM confessions WHERE created_at <= ?)", (cutoff,))
     conn.execute("DELETE FROM confessions WHERE created_at <= ?",
                  (cutoff,))
+    # Group messages + reactions auto-delete after 24 hours too.
+    _tables = {r[0] for r in conn.execute(
+        "SELECT name FROM sqlite_master WHERE type = 'table'")}
+    if "group_messages" in _tables:
+        if "reports" in _tables and "group_message_id" in {
+                r[1] for r in conn.execute("PRAGMA table_info(reports)")}:
+            conn.execute(
+                "UPDATE reports SET group_message_id = NULL WHERE"
+                " group_message_id IN (SELECT id FROM group_messages"
+                " WHERE created_at <= ?)", (cutoff,))
+        conn.execute(
+            "DELETE FROM group_reactions WHERE group_message_id IN"
+            " (SELECT id FROM group_messages WHERE created_at <= ?)",
+            (cutoff,))
+        conn.execute("DELETE FROM group_messages WHERE created_at <= ?",
+                     (cutoff,))
     # Reactions expire with their message (24h), always.
     conn.execute(
         "DELETE FROM message_reactions WHERE message_id IN "
@@ -432,6 +448,73 @@ def _db() -> sqlite3.Connection:
                     created_at REAL NOT NULL,
                     PRIMARY KEY (feature_id, identity)
                 );
+                CREATE TABLE IF NOT EXISTS group_chats (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    name TEXT NOT NULL,
+                    emoji TEXT NOT NULL DEFAULT '👥',
+                    owner_id INTEGER NOT NULL REFERENCES users(id),
+                    created_at REAL NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS group_members (
+                    group_id INTEGER NOT NULL REFERENCES group_chats(id),
+                    user_id INTEGER NOT NULL REFERENCES users(id),
+                    role TEXT NOT NULL DEFAULT 'member',
+                    joined_at REAL NOT NULL,
+                    PRIMARY KEY (group_id, user_id)
+                );
+                CREATE TABLE IF NOT EXISTS group_messages (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    group_id INTEGER NOT NULL REFERENCES group_chats(id),
+                    sender_id INTEGER NOT NULL REFERENCES users(id),
+                    body TEXT NOT NULL,
+                    kind TEXT NOT NULL DEFAULT 'text',
+                    gif_id TEXT,
+                    created_at REAL NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS idx_group_messages_group
+                    ON group_messages(group_id, id);
+                CREATE INDEX IF NOT EXISTS idx_group_messages_created
+                    ON group_messages(created_at);
+                CREATE TABLE IF NOT EXISTS group_reactions (
+                    group_message_id INTEGER NOT NULL
+                        REFERENCES group_messages(id),
+                    user_id INTEGER NOT NULL REFERENCES users(id),
+                    emoji TEXT NOT NULL,
+                    created_at REAL NOT NULL,
+                    PRIMARY KEY (group_message_id, user_id)
+                );
+                CREATE TABLE IF NOT EXISTS group_reads (
+                    group_id INTEGER NOT NULL REFERENCES group_chats(id),
+                    user_id INTEGER NOT NULL REFERENCES users(id),
+                    last_read_message_id INTEGER NOT NULL DEFAULT 0,
+                    PRIMARY KEY (group_id, user_id)
+                );
+                CREATE TABLE IF NOT EXISTS subscriptions (
+                    user_id INTEGER PRIMARY KEY REFERENCES users(id),
+                    tier TEXT NOT NULL,
+                    status TEXT NOT NULL DEFAULT 'active',
+                    current_period_end REAL,
+                    cancel_at_period_end INTEGER NOT NULL DEFAULT 0,
+                    updated_at REAL NOT NULL DEFAULT 0
+                );
+                CREATE TABLE IF NOT EXISTS payments (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    user_id INTEGER NOT NULL REFERENCES users(id),
+                    tier TEXT NOT NULL,
+                    amount_paise INTEGER NOT NULL,
+                    currency TEXT NOT NULL DEFAULT 'INR',
+                    razorpay_order_id TEXT NOT NULL UNIQUE,
+                    razorpay_payment_id TEXT,
+                    status TEXT NOT NULL DEFAULT 'created',
+                    receipt_no TEXT,
+                    created_at REAL NOT NULL,
+                    paid_at REAL
+                );
+                CREATE TABLE IF NOT EXISTS webhook_events (
+                    event_id TEXT PRIMARY KEY,
+                    event_type TEXT NOT NULL,
+                    created_at REAL NOT NULL
+                );
                 CREATE TABLE IF NOT EXISTS user_badges (
                     user_id INTEGER NOT NULL REFERENCES users(id),
                     badge_id TEXT NOT NULL,
@@ -467,9 +550,17 @@ def _db() -> sqlite3.Connection:
                 ("anon_questions_open",
                  "ALTER TABLE users ADD COLUMN anon_questions_open"
                  " INTEGER NOT NULL DEFAULT 0"),
+                ("premium_tier",
+                 "ALTER TABLE users ADD COLUMN premium_tier TEXT"),
+                ("premium_until",
+                 "ALTER TABLE users ADD COLUMN premium_until REAL"),
             ):
                 if col not in cols:
                     conn.execute(ddl)
+            rcols = {r[1] for r in conn.execute("PRAGMA table_info(reports)")}
+            if "group_message_id" not in rcols:
+                conn.execute("ALTER TABLE reports ADD COLUMN"
+                             " group_message_id INTEGER")
             mcols = {r[1] for r in conn.execute("PRAGMA table_info(messages)")}
             if "kind" not in mcols:
                 conn.execute("ALTER TABLE messages ADD COLUMN kind"
@@ -551,6 +642,8 @@ def _public_user(row: sqlite3.Row, relationship: str | None = None) -> dict:
         "open_to_friends": bool(_col(row, "open_to_friends", 1)),
         "rank_label": _col(row, "rank_label") if show_rank else None,
         "anon_questions_open": bool(_col(row, "anon_questions_open", 0)),
+        "premium_tier": _premium_tier_of(row),
+        "verified": _premium_tier_of(row) is not None,
     }
     if relationship is not None:
         out["relationship"] = relationship
@@ -951,6 +1044,52 @@ def _delete_account(body: DeleteAccountIn,
             conn.execute("DELETE FROM game_events WHERE user_id = ?",
                          (uid,))
             conn.execute("DELETE FROM gamification WHERE user_id = ?",
+                         (uid,))
+            conn.execute("DELETE FROM payments WHERE user_id = ?",
+                         (uid,))
+            conn.execute("DELETE FROM subscriptions WHERE user_id = ?",
+                         (uid,))
+            conn.execute(
+                "DELETE FROM group_reactions WHERE user_id = ?"
+                " OR group_message_id IN (SELECT id FROM group_messages"
+                " WHERE sender_id = ?)", (uid, uid))
+            conn.execute(
+                "DELETE FROM group_messages WHERE sender_id = ?", (uid,))
+            for _gid in [r[0] for r in conn.execute(
+                    "SELECT id FROM group_chats WHERE owner_id = ?",
+                    (uid,))]:
+                _next = conn.execute(
+                    "SELECT user_id FROM group_members WHERE group_id = ?"
+                    " AND user_id != ? ORDER BY"
+                    " CASE role WHEN 'admin' THEN 0 ELSE 1 END, joined_at"
+                    " LIMIT 1", (_gid, uid)).fetchone()
+                if _next is None:
+                    conn.execute(
+                        "DELETE FROM group_reactions WHERE"
+                        " group_message_id IN (SELECT id FROM"
+                        " group_messages WHERE group_id = ?)", (_gid,))
+                    conn.execute(
+                        "DELETE FROM group_messages WHERE group_id = ?",
+                        (_gid,))
+                    conn.execute(
+                        "DELETE FROM group_reads WHERE group_id = ?",
+                        (_gid,))
+                    conn.execute(
+                        "DELETE FROM group_members WHERE group_id = ?",
+                        (_gid,))
+                    conn.execute("DELETE FROM group_chats WHERE id = ?",
+                                 (_gid,))
+                else:
+                    conn.execute(
+                        "UPDATE group_chats SET owner_id = ? WHERE id = ?",
+                        (_next[0], _gid))
+                    conn.execute(
+                        "UPDATE group_members SET role = 'owner'"
+                        " WHERE group_id = ? AND user_id = ?",
+                        (_gid, _next[0]))
+            conn.execute("DELETE FROM group_reads WHERE user_id = ?",
+                         (uid,))
+            conn.execute("DELETE FROM group_members WHERE user_id = ?",
                          (uid,))
             conn.execute(
                 "DELETE FROM social_exchanges"
@@ -1662,6 +1801,7 @@ def unblock_user(other_id: int, authorization: str | None = Header(default=None)
 class ReportIn(BaseModel):
     user_id: int
     message_id: int | None = None
+    group_message_id: int | None = None
     reason: str = Field(default="", max_length=300)
 
 
@@ -1680,10 +1820,18 @@ def report(body: ReportIn, authorization: str | None = Header(default=None)):
                 "SELECT 1 FROM messages WHERE id = ?",
                 (message_id,)).fetchone() is None:
             message_id = None
+        group_message_id = body.group_message_id
+        if group_message_id is not None:
+            grow = conn.execute(
+                "SELECT sender_id FROM group_messages WHERE id = ?",
+                (group_message_id,)).fetchone()
+            if grow is None or grow["sender_id"] != body.user_id:
+                group_message_id = None
         conn.execute(
-            "INSERT INTO reports(reporter_id, reported_id, message_id, reason, created_at)"
-            " VALUES (?,?,?,?,?)",
-            (user["id"], body.user_id, message_id, body.reason.strip(), time.time()),
+            "INSERT INTO reports(reporter_id, reported_id, message_id,"
+            " group_message_id, reason, created_at) VALUES (?,?,?,?,?,?)",
+            (user["id"], body.user_id, message_id, group_message_id,
+             body.reason.strip(), time.time()),
         )
         conn.commit()
         return {"ok": True, "message": "Thanks — report saved for review. You can also block this user."}
@@ -1793,6 +1941,95 @@ def gif_asset(gif_id: str):
                     headers={"Cache-Control": "public, max-age=86400"})
 
 
+def _enforce_moderation(conn, user, text: str,
+                        flag_reporter_id: int) -> None:
+    """Same server-side safety filter for 1:1 and group chat:
+    blocked text is never stored/delivered; strikes/mutes apply.
+    Raises HTTPException when blocked (or the sender is muted)."""
+    now = time.time()
+    if user["muted_until"] > now:
+        mins = max(1, round((user["muted_until"] - now) / 60))
+        raise HTTPException(
+            403,
+            f"Chat is paused for about {mins} more minute(s) after "
+            "repeated blocked messages. Please keep it kind when "
+            "you return.")
+    category = moderate(text) if text else None
+    if category is not None:
+        # The violating message is never stored and never delivered.
+        conn.execute(
+            "INSERT INTO moderation_log(user_id, category, created_at) VALUES (?,?,?)",
+            (user["id"], category, now),
+        )
+        if category == "self_harm_support":
+            conn.commit()
+            raise HTTPException(
+                403,
+                "That message was not sent. If you are struggling, you are "
+                "not alone — please talk to someone you trust or a helpline: "
+                "India Tele-MANAS 14416 · US/Canada 988 · UK/Ireland "
+                "Samaritans 116 123 · worldwide findahelpline.org. "
+                "You matter, and support is available right now.",
+            )
+        if category == "child_safety":
+            # Zero tolerance: immediate long mute + auto-flag for review.
+            conn.execute(
+                "UPDATE users SET strikes = 0, mute_count = mute_count + 1,"
+                " muted_until = ? WHERE id = ?",
+                (now + SEVERE_MUTE_SECONDS, user["id"]),
+            )
+            conn.execute(
+                "INSERT INTO reports(reporter_id, reported_id, message_id,"
+                " reason, created_at) VALUES (?,?,NULL,?,?)",
+                (flag_reporter_id, user["id"],
+                 "AUTO-FLAG: child-safety filter blocked a message; "
+                 "account muted pending owner review.", now),
+            )
+            conn.commit()
+            raise HTTPException(
+                403,
+                "Message blocked and flagged for review. Sexual content "
+                "involving minors is strictly prohibited on Wersely. "
+                "Chat has been paused on your account.",
+            )
+        strikes = user["strikes"] + 1
+        muted_until = user["muted_until"]
+        mute_count = user["mute_count"]
+        note = ""
+        if strikes >= 3:
+            duration = MUTE_DURATIONS[min(mute_count, len(MUTE_DURATIONS) - 1)]
+            muted_until = now + duration
+            mute_count += 1
+            strikes = 0
+            note = (f" That was strike 3 — chat is paused for "
+                    f"{'1 hour' if duration == 3600 else '24 hours' if duration == 86400 else '7 days'}.")
+        conn.execute(
+            "UPDATE users SET strikes = ?, mute_count = ?, muted_until = ? WHERE id = ?",
+            (strikes, mute_count, muted_until, user["id"]),
+        )
+        conn.commit()
+        if category.startswith("personal_"):
+            reason = (
+                "For your safety, sharing personal contact, financial or "
+                "ID information isn't allowed on Wersely — no phone "
+                "numbers, emails, bank/card/OTP details, government IDs "
+                "or home addresses. Social handles can only be shared "
+                "through 'Exchange socials' when both people agree."
+            )
+        elif category.startswith("illegal_") or category == "self_harm_encouragement":
+            reason = (
+                "That message appears to involve illegal or harmful "
+                "activity, which is prohibited on Wersely."
+            )
+        else:
+            reason = "It looks offensive."
+        raise HTTPException(
+            403,
+            f"Message blocked and not sent. {reason} "
+            f"Strike {strikes if strikes else 3} of 3.{note} "
+            "Please keep Wersely safe and kind for everyone.",
+        )
+
 class MessageIn(BaseModel):
     model_config = ConfigDict(extra="allow")
     body: str | None = Field(default=None, max_length=2000)
@@ -1821,88 +2058,7 @@ def send_message(other_id: int, body: MessageIn,
     try:
         _require_friends(conn, user["id"], other_id)
         now = time.time()
-        if user["muted_until"] > now:
-            mins = max(1, round((user["muted_until"] - now) / 60))
-            raise HTTPException(
-                403,
-                f"Chat is paused for about {mins} more minute(s) after repeated "
-                "blocked messages. Please keep it kind when you return.",
-            )
-        category = moderate(text) if text else None
-        if category is not None:
-            # The violating message is never stored and never delivered.
-            conn.execute(
-                "INSERT INTO moderation_log(user_id, category, created_at) VALUES (?,?,?)",
-                (user["id"], category, now),
-            )
-            if category == "self_harm_support":
-                conn.commit()
-                raise HTTPException(
-                    403,
-                    "That message was not sent. If you are struggling, you are "
-                    "not alone — please talk to someone you trust or a helpline: "
-                    "India Tele-MANAS 14416 · US/Canada 988 · UK/Ireland "
-                    "Samaritans 116 123 · worldwide findahelpline.org. "
-                    "You matter, and support is available right now.",
-                )
-            if category == "child_safety":
-                # Zero tolerance: immediate long mute + auto-flag for review.
-                conn.execute(
-                    "UPDATE users SET strikes = 0, mute_count = mute_count + 1,"
-                    " muted_until = ? WHERE id = ?",
-                    (now + SEVERE_MUTE_SECONDS, user["id"]),
-                )
-                conn.execute(
-                    "INSERT INTO reports(reporter_id, reported_id, message_id,"
-                    " reason, created_at) VALUES (?,?,NULL,?,?)",
-                    (other_id, user["id"],
-                     "AUTO-FLAG: child-safety filter blocked a message; "
-                     "account muted pending owner review.", now),
-                )
-                conn.commit()
-                raise HTTPException(
-                    403,
-                    "Message blocked and flagged for review. Sexual content "
-                    "involving minors is strictly prohibited on Wersely. "
-                    "Chat has been paused on your account.",
-                )
-            strikes = user["strikes"] + 1
-            muted_until = user["muted_until"]
-            mute_count = user["mute_count"]
-            note = ""
-            if strikes >= 3:
-                duration = MUTE_DURATIONS[min(mute_count, len(MUTE_DURATIONS) - 1)]
-                muted_until = now + duration
-                mute_count += 1
-                strikes = 0
-                note = (f" That was strike 3 — chat is paused for "
-                        f"{'1 hour' if duration == 3600 else '24 hours' if duration == 86400 else '7 days'}.")
-            conn.execute(
-                "UPDATE users SET strikes = ?, mute_count = ?, muted_until = ? WHERE id = ?",
-                (strikes, mute_count, muted_until, user["id"]),
-            )
-            conn.commit()
-            if category.startswith("personal_"):
-                reason = (
-                    "For your safety, sharing personal contact, financial or "
-                    "ID information isn't allowed on Wersely — no phone "
-                    "numbers, emails, bank/card/OTP details, government IDs "
-                    "or home addresses. Social handles can only be shared "
-                    "through 'Exchange socials' when both people agree."
-                )
-            elif category.startswith("illegal_") or category == "self_harm_encouragement":
-                reason = (
-                    "That message appears to involve illegal or harmful "
-                    "activity, which is prohibited on Wersely."
-                )
-            else:
-                reason = "It looks offensive."
-            raise HTTPException(
-                403,
-                f"Message blocked and not sent. {reason} "
-                f"Strike {strikes if strikes else 3} of 3.{note} "
-                "Please keep Wersely safe and kind for everyone.",
-            )
+        _enforce_moderation(conn, user, text, other_id)
         _burst_check(user["id"])
         kind = "gif" if gif else "text"
         stored_body = f"🎞️ GIF · {gif['title']}" if gif else text
@@ -2019,12 +2175,612 @@ def conversations(authorization: str | None = Header(default=None)):
             entry["last_message_id"] = r["last_message_id"]
             entry["last_sender_id"] = r["last_sender_id"]
             out.append(entry)
+        groups = _group_list(conn, user["id"])
         return {"ok": True, "me_id": user["id"], "conversations": out,
+                "groups": groups,
                 "messages_per_day": "unlimited",
                 "message_ttl_hours": MESSAGE_TTL_SECONDS // 3600}
     finally:
         conn.close()
 
+
+
+# ------------------------------------------------------------ group chat
+# Live group chat between accepted friends. Same rules as 1:1 chat:
+# text + built-in GIFs only (no attachments/links), server-side
+# moderation + personal-data blocking before delivery, reactions,
+# message popups, and every message auto-deletes after 24 hours.
+# Blocking/reporting stay individual: messages from someone you blocked
+# are hidden from you in groups too, and you can report a group message
+# (metadata only, cleared when the message expires).
+GROUP_MAX_MEMBERS = 50
+GROUP_MAX_OWNED = 20
+GROUP_EMOJIS = ["👥", "🎉", "🔥", "💬", "🌟", "🎮", "📚", "🏏", "🎵",
+                "❤️", "😂", "🚀", "🌈", "🍕", "⚽", "🎓", "💼", "🏠"]
+
+
+def _group_or_404(conn, group_id: int):
+    row = conn.execute("SELECT * FROM group_chats WHERE id = ?",
+                       (group_id,)).fetchone()
+    if row is None:
+        raise HTTPException(404, "Group not found.")
+    return row
+
+
+def _group_role(conn, group_id: int, user_id: int) -> str | None:
+    row = conn.execute(
+        "SELECT role FROM group_members WHERE group_id = ? AND user_id = ?",
+        (group_id, user_id)).fetchone()
+    return row["role"] if row else None
+
+
+def _require_group_member(conn, group_id: int, user_id: int) -> str:
+    _group_or_404(conn, group_id)
+    role = _group_role(conn, group_id, user_id)
+    if role is None:
+        raise HTTPException(403, "You are not a member of this group.")
+    return role
+
+
+def _blocked_ids(conn, user_id: int) -> set[int]:
+    return {r[0] for r in conn.execute(
+        "SELECT blocked_id FROM blocks WHERE blocker_id = ?", (user_id,))}
+
+
+def _group_view(conn, group, me_id: int) -> dict:
+    cutoff = time.time() - MESSAGE_TTL_SECONDS
+    blocked = _blocked_ids(conn, me_id)
+    members = conn.execute(
+        "SELECT u.*, gm.role FROM group_members gm"
+        " JOIN users u ON u.id = gm.user_id WHERE gm.group_id = ?"
+        " ORDER BY CASE gm.role WHEN 'owner' THEN 0 WHEN 'admin' THEN 1"
+        " ELSE 2 END, gm.joined_at",
+        (group["id"],)).fetchall()
+    last = conn.execute(
+        "SELECT * FROM group_messages WHERE group_id = ?"
+        " AND created_at > ? ORDER BY id DESC LIMIT 20",
+        (group["id"], cutoff)).fetchall()
+    last_visible = next(
+        (m for m in last if m["sender_id"] not in blocked), None)
+    read_row = conn.execute(
+        "SELECT last_read_message_id FROM group_reads"
+        " WHERE group_id = ? AND user_id = ?",
+        (group["id"], me_id)).fetchone()
+    last_read = read_row["last_read_message_id"] if read_row else 0
+    unread = conn.execute(
+        "SELECT COUNT(*) c FROM group_messages WHERE group_id = ?"
+        " AND id > ? AND sender_id != ? AND created_at > ?",
+        (group["id"], last_read, me_id, cutoff)).fetchone()["c"]
+    if blocked:
+        marks = ",".join("?" * len(blocked))
+        unread -= conn.execute(
+            f"SELECT COUNT(*) c FROM group_messages WHERE group_id = ?"
+            f" AND id > ? AND created_at > ?"
+            f" AND sender_id IN ({marks})",
+            (group["id"], last_read, cutoff, *blocked)).fetchone()["c"]
+    sender_name = None
+    if last_visible is not None:
+        srow = conn.execute("SELECT username FROM users WHERE id = ?",
+                            (last_visible["sender_id"],)).fetchone()
+        sender_name = srow["username"] if srow else None
+    return {
+        "id": group["id"], "name": group["name"],
+        "emoji": group["emoji"], "owner_id": group["owner_id"],
+        "my_role": _group_role(conn, group["id"], me_id),
+        "member_count": len(members),
+        "members": [{**_public_user(m), "role": m["role"]}
+                    for m in members],
+        "unread_count": max(0, unread),
+        "last_message": last_visible["body"] if last_visible else None,
+        "last_message_id": last_visible["id"] if last_visible else None,
+        "last_sender_id": (last_visible["sender_id"]
+                           if last_visible else None),
+        "last_sender_username": sender_name,
+        "last_at": last_visible["created_at"] if last_visible else None,
+        "created_at": group["created_at"],
+    }
+
+
+def _group_list(conn, me_id: int) -> list[dict]:
+    rows = conn.execute(
+        "SELECT g.* FROM group_chats g JOIN group_members gm"
+        " ON gm.group_id = g.id WHERE gm.user_id = ?",
+        (me_id,)).fetchall()
+    views = [_group_view(conn, g, me_id) for g in rows]
+    views.sort(key=lambda v: (v["last_at"] or v["created_at"]),
+               reverse=True)
+    return views
+
+
+def _clean_group_name(name: str) -> str:
+    name = " ".join((name or "").split()).strip()
+    if not (2 <= len(name) <= 60):
+        raise HTTPException(400, "Group name must be 2–60 characters.")
+    if _looks_like_attachment(name) or moderate(name) is not None:
+        raise HTTPException(
+            400, "That group name isn't allowed — no offensive words, "
+                 "phone numbers, emails or links.")
+    return name
+
+
+def _check_addable_friend(conn, me_id: int, other_id: int) -> None:
+    if other_id == me_id:
+        raise HTTPException(400, "You are already in the group.")
+    _require_friends(conn, me_id, other_id)
+
+
+class GroupIn(BaseModel):
+    name: str = Field(max_length=80)
+    emoji: str = Field(default="👥", max_length=8)
+    member_ids: list[int] = Field(default_factory=list, max_length=49)
+
+
+@router.post("/groups")
+def create_group(body: GroupIn,
+                 authorization: str | None = Header(default=None)):
+    user = _current_user(authorization)
+    name = _clean_group_name(body.name)
+    emoji = (body.emoji or "👥").strip() or "👥"
+    if emoji not in GROUP_EMOJIS:
+        raise HTTPException(400, "Pick a group emoji from the list.")
+    member_ids = list(dict.fromkeys(
+        i for i in body.member_ids if i != user["id"]))
+    max_members = (100 if _premium_tier_of(user) else GROUP_MAX_MEMBERS)
+    if len(member_ids) + 1 > max_members:
+        raise HTTPException(400, "Groups can have at most "
+                                 f"{max_members} members.")
+    conn = _db()
+    try:
+        owned = conn.execute(
+            "SELECT COUNT(*) c FROM group_chats WHERE owner_id = ?",
+            (user["id"],)).fetchone()["c"]
+        max_owned = 40 if _premium_tier_of(user) else GROUP_MAX_OWNED
+        if owned >= max_owned:
+            raise HTTPException(429, "You own too many groups — delete "
+                                     "one before creating another.")
+        for mid in member_ids:
+            _check_addable_friend(conn, user["id"], mid)
+        now = time.time()
+        cur = conn.execute(
+            "INSERT INTO group_chats(name, emoji, owner_id, created_at)"
+            " VALUES (?,?,?,?)", (name, emoji, user["id"], now))
+        gid = cur.lastrowid
+        conn.execute(
+            "INSERT INTO group_members(group_id, user_id, role, joined_at)"
+            " VALUES (?,?,?,?)", (gid, user["id"], "owner", now))
+        for mid in member_ids:
+            conn.execute(
+                "INSERT INTO group_members(group_id, user_id, role,"
+                " joined_at) VALUES (?,?,?,?)", (gid, mid, "member", now))
+            conn.execute(
+                "INSERT OR IGNORE INTO group_reads(group_id, user_id,"
+                " last_read_message_id) VALUES (?,?,0)", (gid, mid))
+        conn.execute(
+            "INSERT OR IGNORE INTO group_reads(group_id, user_id,"
+            " last_read_message_id) VALUES (?,?,0)", (gid, user["id"]))
+        conn.commit()
+        return {"ok": True,
+                "group": _group_view(conn, _group_or_404(conn, gid),
+                                     user["id"])}
+    finally:
+        conn.close()
+
+
+@router.get("/groups")
+def list_groups(authorization: str | None = Header(default=None)):
+    user = _current_user(authorization)
+    conn = _db()
+    try:
+        return {"ok": True, "me_id": user["id"],
+                "groups": _group_list(conn, user["id"]),
+                "group_emojis": GROUP_EMOJIS,
+                "message_ttl_hours": MESSAGE_TTL_SECONDS // 3600}
+    finally:
+        conn.close()
+
+
+@router.get("/groups/{group_id}")
+def group_detail(group_id: int,
+                 authorization: str | None = Header(default=None)):
+    user = _current_user(authorization)
+    conn = _db()
+    try:
+        _require_group_member(conn, group_id, user["id"])
+        return {"ok": True,
+                "group": _group_view(conn, _group_or_404(conn, group_id),
+                                     user["id"])}
+    finally:
+        conn.close()
+
+
+class GroupAddIn(BaseModel):
+    user_id: int
+
+
+@router.post("/groups/{group_id}/members")
+def add_group_member(group_id: int, body: GroupAddIn,
+                     authorization: str | None = Header(default=None)):
+    user = _current_user(authorization)
+    conn = _db()
+    try:
+        role = _require_group_member(conn, group_id, user["id"])
+        if role not in ("owner", "admin"):
+            raise HTTPException(403, "Only the group owner or an admin "
+                                     "can add members.")
+        if _group_role(conn, group_id, body.user_id) is not None:
+            raise HTTPException(409, "They are already in this group.")
+        count = conn.execute(
+            "SELECT COUNT(*) c FROM group_members WHERE group_id = ?",
+            (group_id,)).fetchone()["c"]
+        if count >= GROUP_MAX_MEMBERS:
+            raise HTTPException(400, "This group is full "
+                                     f"({GROUP_MAX_MEMBERS} members).")
+        _check_addable_friend(conn, user["id"], body.user_id)
+        now = time.time()
+        conn.execute(
+            "INSERT INTO group_members(group_id, user_id, role, joined_at)"
+            " VALUES (?,?,?,?)", (group_id, body.user_id, "member", now))
+        conn.execute(
+            "INSERT OR IGNORE INTO group_reads(group_id, user_id,"
+            " last_read_message_id) VALUES (?,?,0)",
+            (group_id, body.user_id))
+        conn.commit()
+        return {"ok": True,
+                "group": _group_view(conn, _group_or_404(conn, group_id),
+                                     user["id"])}
+    finally:
+        conn.close()
+
+
+class GroupRoleIn(BaseModel):
+    user_id: int
+    role: str = Field(max_length=10)
+
+
+@router.post("/groups/{group_id}/role")
+def set_group_role(group_id: int, body: GroupRoleIn,
+                   authorization: str | None = Header(default=None)):
+    user = _current_user(authorization)
+    if body.role not in ("admin", "member"):
+        raise HTTPException(400, "Role must be admin or member.")
+    conn = _db()
+    try:
+        if _require_group_member(conn, group_id, user["id"]) != "owner":
+            raise HTTPException(403, "Only the group owner can change "
+                                     "roles.")
+        target = _group_role(conn, group_id, body.user_id)
+        if target is None:
+            raise HTTPException(404, "That person is not in this group.")
+        if target == "owner":
+            raise HTTPException(400, "The owner's role cannot change.")
+        conn.execute(
+            "UPDATE group_members SET role = ? WHERE group_id = ?"
+            " AND user_id = ?", (body.role, group_id, body.user_id))
+        conn.commit()
+        return {"ok": True,
+                "group": _group_view(conn, _group_or_404(conn, group_id),
+                                     user["id"])}
+    finally:
+        conn.close()
+
+
+@router.post("/groups/{group_id}/remove/{member_id}")
+def remove_group_member(group_id: int, member_id: int,
+                        authorization: str | None = Header(default=None)):
+    user = _current_user(authorization)
+    conn = _db()
+    try:
+        role = _require_group_member(conn, group_id, user["id"])
+        if role not in ("owner", "admin"):
+            raise HTTPException(403, "Only the group owner or an admin "
+                                     "can remove members.")
+        target = _group_role(conn, group_id, member_id)
+        if target is None:
+            raise HTTPException(404, "That person is not in this group.")
+        if target == "owner":
+            raise HTTPException(400, "The group owner cannot be removed.")
+        if role == "admin" and target == "admin":
+            raise HTTPException(403, "Admins cannot remove other admins — "
+                                     "ask the group owner.")
+        conn.execute(
+            "DELETE FROM group_members WHERE group_id = ? AND user_id = ?",
+            (group_id, member_id))
+        conn.execute(
+            "DELETE FROM group_reads WHERE group_id = ? AND user_id = ?",
+            (group_id, member_id))
+        conn.commit()
+        return {"ok": True,
+                "group": _group_view(conn, _group_or_404(conn, group_id),
+                                     user["id"])}
+    finally:
+        conn.close()
+
+
+def _delete_group_rows(conn, group_id: int) -> None:
+    conn.execute(
+        "DELETE FROM group_reactions WHERE group_message_id IN"
+        " (SELECT id FROM group_messages WHERE group_id = ?)", (group_id,))
+    conn.execute(
+        "UPDATE reports SET group_message_id = NULL WHERE"
+        " group_message_id IN (SELECT id FROM group_messages"
+        " WHERE group_id = ?)", (group_id,))
+    conn.execute("DELETE FROM group_messages WHERE group_id = ?",
+                 (group_id,))
+    conn.execute("DELETE FROM group_reads WHERE group_id = ?",
+                 (group_id,))
+    conn.execute("DELETE FROM group_members WHERE group_id = ?",
+                 (group_id,))
+    conn.execute("DELETE FROM group_chats WHERE id = ?", (group_id,))
+
+
+@router.post("/groups/{group_id}/leave")
+def leave_group(group_id: int,
+                authorization: str | None = Header(default=None)):
+    user = _current_user(authorization)
+    conn = _db()
+    try:
+        role = _require_group_member(conn, group_id, user["id"])
+        group = _group_or_404(conn, group_id)
+        if role == "owner":
+            nxt = conn.execute(
+                "SELECT user_id FROM group_members WHERE group_id = ?"
+                " AND user_id != ? ORDER BY"
+                " CASE role WHEN 'admin' THEN 0 ELSE 1 END, joined_at"
+                " LIMIT 1", (group_id, user["id"])).fetchone()
+            if nxt is None:
+                _delete_group_rows(conn, group_id)
+                conn.commit()
+                return {"ok": True, "deleted": True,
+                        "message": "You were the only member, so the "
+                                   "group was deleted."}
+            conn.execute(
+                "UPDATE group_chats SET owner_id = ? WHERE id = ?",
+                (nxt["user_id"], group_id))
+            conn.execute(
+                "UPDATE group_members SET role = 'owner'"
+                " WHERE group_id = ? AND user_id = ?",
+                (group_id, nxt["user_id"]))
+        conn.execute(
+            "DELETE FROM group_members WHERE group_id = ? AND user_id = ?",
+            (group_id, user["id"]))
+        conn.execute(
+            "DELETE FROM group_reads WHERE group_id = ? AND user_id = ?",
+            (group_id, user["id"]))
+        conn.commit()
+        return {"ok": True, "deleted": False,
+                "message": f"You left {group['name']}."}
+    finally:
+        conn.close()
+
+
+@router.delete("/groups/{group_id}")
+def delete_group(group_id: int,
+                 authorization: str | None = Header(default=None)):
+    user = _current_user(authorization)
+    conn = _db()
+    try:
+        if _require_group_member(conn, group_id, user["id"]) != "owner":
+            raise HTTPException(403, "Only the group owner can delete "
+                                     "the group.")
+        _delete_group_rows(conn, group_id)
+        conn.commit()
+        return {"ok": True, "deleted": True}
+    finally:
+        conn.close()
+
+
+def _group_message_view(row, sender: dict | None = None) -> dict:
+    kind = _col(row, "kind", "text") or "text"
+    gif_id = _col(row, "gif_id")
+    gif = GIF_BY_ID.get(gif_id) if gif_id else None
+    return {
+        "id": row["id"], "group_id": row["group_id"],
+        "sender_id": row["sender_id"],
+        "sender": sender,
+        "kind": kind if gif else "text",
+        "body": row["body"], "gif_id": gif_id if gif else None,
+        "gif": ({"id": gif["id"], "title": gif["title"],
+                 "category": gif["category"], "url": gif["url"]}
+                if gif else None),
+        "created_at": row["created_at"],
+        "expires_at": row["created_at"] + MESSAGE_TTL_SECONDS,
+    }
+
+
+def _group_reactions_for(conn, message_ids: list[int],
+                         me_id: int) -> dict[int, list[dict]]:
+    if not message_ids:
+        return {}
+    marks = ",".join("?" * len(message_ids))
+    rows = conn.execute(
+        f"""SELECT r.group_message_id AS mid, r.emoji, r.user_id,
+                   u.username, u.dp_sticker
+            FROM group_reactions r JOIN users u ON u.id = r.user_id
+            WHERE r.group_message_id IN ({marks})
+            ORDER BY r.created_at""",
+        message_ids).fetchall()
+    out: dict[int, dict[str, dict]] = {}
+    for r in rows:
+        bucket = out.setdefault(r["mid"], {})
+        entry = bucket.setdefault(r["emoji"], {
+            "emoji": r["emoji"], "count": 0, "users": [], "mine": False})
+        entry["count"] += 1
+        entry["users"].append({"id": r["user_id"],
+                               "username": r["username"],
+                               "dp_sticker": r["dp_sticker"]})
+        if r["user_id"] == me_id:
+            entry["mine"] = True
+    return {mid: list(b.values()) for mid, b in out.items()}
+
+
+@router.post("/groups/{group_id}/messages")
+def send_group_message(group_id: int, body: MessageIn,
+                       authorization: str | None = Header(default=None)):
+    user = _current_user(authorization)
+    extra = set(body.model_extra or {})
+    if extra:
+        raise HTTPException(400, ATTACHMENT_MESSAGE)
+    text = (body.body or "").strip()
+    gif = GIF_BY_ID.get(body.gif_id) if body.gif_id else None
+    if body.gif_id and gif is None:
+        raise HTTPException(
+            400, "That GIF isn't in the Wersely picker. "
+                 + ATTACHMENT_MESSAGE)
+    if bool(text) == bool(gif):
+        raise HTTPException(
+            400, "Send either a text message or one GIF from the picker.")
+    if text and _looks_like_attachment(text):
+        raise HTTPException(400, ATTACHMENT_MESSAGE)
+    conn = _db()
+    try:
+        _require_group_member(conn, group_id, user["id"])
+        group = _group_or_404(conn, group_id)
+        # Identical moderation/personal-data blocking + strikes as 1:1.
+        _enforce_moderation(conn, user, text, group["owner_id"])
+        _burst_check(user["id"])
+        now = time.time()
+        kind = "gif" if gif else "text"
+        stored_body = f"🎞️ GIF · {gif['title']}" if gif else text
+        cur = conn.execute(
+            "INSERT INTO group_messages(group_id, sender_id, body, kind,"
+            " gif_id, created_at) VALUES (?,?,?,?,?,?)",
+            (group_id, user["id"], stored_body, kind,
+             gif["id"] if gif else None, now))
+        conn.execute(
+            "INSERT INTO group_reads(group_id, user_id,"
+            " last_read_message_id) VALUES (?,?,?)"
+            " ON CONFLICT(group_id, user_id) DO UPDATE SET"
+            " last_read_message_id = excluded.last_read_message_id",
+            (group_id, user["id"], cur.lastrowid))
+        conn.commit()
+        row = conn.execute("SELECT * FROM group_messages WHERE id = ?",
+                           (cur.lastrowid,)).fetchone()
+        view = _group_message_view(row, _public_user(user))
+        view["reactions"] = []
+        return {"ok": True, "message": view}
+    finally:
+        conn.close()
+
+
+@router.get("/groups/{group_id}/messages")
+def list_group_messages(group_id: int, after_id: int = 0,
+                        limit: int = 100,
+                        authorization: str | None = Header(default=None)):
+    user = _current_user(authorization)
+    limit = max(1, min(limit, 500))
+    conn = _db()
+    try:
+        _require_group_member(conn, group_id, user["id"])
+        group = _group_or_404(conn, group_id)
+        cutoff = time.time() - MESSAGE_TTL_SECONDS
+        blocked = _blocked_ids(conn, user["id"])
+        if after_id:
+            rows = conn.execute(
+                "SELECT * FROM group_messages WHERE group_id = ?"
+                " AND id > ? AND created_at > ? ORDER BY id ASC LIMIT ?",
+                (group_id, after_id, cutoff, limit)).fetchall()
+        else:
+            rows = conn.execute(
+                "SELECT * FROM (SELECT * FROM group_messages"
+                " WHERE group_id = ? AND created_at > ?"
+                " ORDER BY id DESC LIMIT ?) ORDER BY id ASC",
+                (group_id, cutoff, limit)).fetchall()
+        # Individual block: their group messages stay hidden from you.
+        rows = [r for r in rows if r["sender_id"] not in blocked]
+        senders = {}
+        for r in rows:
+            if r["sender_id"] not in senders:
+                srow = conn.execute("SELECT * FROM users WHERE id = ?",
+                                    (r["sender_id"],)).fetchone()
+                senders[r["sender_id"]] = (
+                    _public_user(srow) if srow else None)
+        reactions = _group_reactions_for(conn, [r["id"] for r in rows],
+                                         user["id"])
+        messages = []
+        for r in rows:
+            view = _group_message_view(r, senders.get(r["sender_id"]))
+            view["reactions"] = reactions.get(r["id"], [])
+            messages.append(view)
+        if rows:
+            conn.execute(
+                "INSERT INTO group_reads(group_id, user_id,"
+                " last_read_message_id) VALUES (?,?,?)"
+                " ON CONFLICT(group_id, user_id) DO UPDATE SET"
+                " last_read_message_id = MAX(last_read_message_id,"
+                " excluded.last_read_message_id)",
+                (group_id, user["id"], rows[-1]["id"]))
+            conn.commit()
+        return {
+            "ok": True,
+            "group": _group_view(conn, group, user["id"]),
+            "messages_per_day": "unlimited",
+            "message_ttl_hours": MESSAGE_TTL_SECONDS // 3600,
+            "reaction_emojis": REACTION_EMOJIS,
+            "messages": messages,
+        }
+    finally:
+        conn.close()
+
+
+def _group_reaction_message(conn, me_id: int, group_id: int,
+                            message_id: int):
+    _require_group_member(conn, group_id, me_id)
+    row = conn.execute(
+        "SELECT * FROM group_messages WHERE id = ? AND group_id = ?",
+        (message_id, group_id)).fetchone()
+    if row is None or row["created_at"] <= time.time() - MESSAGE_TTL_SECONDS:
+        raise HTTPException(404, "Message not found (it may have "
+                                 "disappeared after 24 hours).")
+    if row["sender_id"] in _blocked_ids(conn, me_id):
+        raise HTTPException(404, "Message not found.")
+    return row
+
+
+class GroupReactionIn(BaseModel):
+    emoji: str = Field(max_length=8)
+
+
+@router.post("/groups/{group_id}/messages/{message_id}/reactions")
+def set_group_reaction(group_id: int, message_id: int, body: GroupReactionIn,
+                       authorization: str | None = Header(default=None)):
+    user = _current_user(authorization)
+    if body.emoji not in REACTION_EMOJIS:
+        raise HTTPException(400, "Pick a reaction from the picker.")
+    conn = _db()
+    try:
+        _group_reaction_message(conn, user["id"], group_id, message_id)
+        conn.execute(
+            "INSERT INTO group_reactions(group_message_id, user_id, emoji,"
+            " created_at) VALUES (?,?,?,?)"
+            " ON CONFLICT(group_message_id, user_id)"
+            " DO UPDATE SET emoji = excluded.emoji,"
+            " created_at = excluded.created_at",
+            (message_id, user["id"], body.emoji, time.time()))
+        conn.commit()
+        reactions = _group_reactions_for(conn, [message_id], user["id"])
+        return {"ok": True, "message_id": message_id,
+                "reactions": reactions.get(message_id, [])}
+    finally:
+        conn.close()
+
+
+@router.delete("/groups/{group_id}/messages/{message_id}/reactions")
+def remove_group_reaction(group_id: int, message_id: int,
+                          authorization: str | None = Header(
+                              default=None)):
+    user = _current_user(authorization)
+    conn = _db()
+    try:
+        _group_reaction_message(conn, user["id"], group_id, message_id)
+        conn.execute(
+            "DELETE FROM group_reactions WHERE group_message_id = ?"
+            " AND user_id = ?", (message_id, user["id"]))
+        conn.commit()
+        reactions = _group_reactions_for(conn, [message_id], user["id"])
+        return {"ok": True, "message_id": message_id,
+                "reactions": reactions.get(message_id, [])}
+    finally:
+        conn.close()
 
 
 # ------------------------------------------------------------ voice calls
@@ -2510,6 +3266,8 @@ def game_activity(body: ActivityIn,
         coins_earned = 0
         if ev["count"] < ACTIVITY_DAILY_CAP[body.kind]:
             coins_earned = ACTIVITY_COINS[body.kind]
+            if _premium_tier_of(user) is not None:
+                coins_earned *= 2  # Premium/Ultra: 2x activity coins
             conn.execute(
                 "UPDATE game_events SET count = count + 1 WHERE user_id = ?"
                 " AND kind = ? AND day = ?",
@@ -2639,7 +3397,8 @@ def _reactions_for(conn: sqlite3.Connection, message_ids: list[int],
         return {}
     marks = ",".join("?" * len(message_ids))
     rows = conn.execute(
-        f"""SELECT r.message_id, r.emoji, r.user_id, u.username
+        f"""SELECT r.message_id, r.emoji, r.user_id, u.username,
+                   u.dp_sticker
             FROM message_reactions r JOIN users u ON u.id = r.user_id
             WHERE r.message_id IN ({marks}) ORDER BY r.created_at""",
         message_ids).fetchall()
@@ -2650,7 +3409,8 @@ def _reactions_for(conn: sqlite3.Connection, message_ids: list[int],
             "emoji": r["emoji"], "count": 0, "users": [], "mine": False})
         entry["count"] += 1
         entry["users"].append({"id": r["user_id"],
-                               "username": r["username"]})
+                               "username": r["username"],
+                               "dp_sticker": r["dp_sticker"]})
         if r["user_id"] == me_id:
             entry["mine"] = True
     return {mid: list(b.values()) for mid, b in out.items()}
@@ -3694,8 +4454,9 @@ def create_team(body: TeamIn,
         owned = conn.execute(
             "SELECT COUNT(*) c FROM teams WHERE owner_id = ?",
             (user["id"],)).fetchone()["c"]
-        if owned >= 5:
-            raise HTTPException(409, "You can own up to 5 teams.")
+        max_teams = 10 if _premium_tier_of(user) else 5
+        if owned >= max_teams:
+            raise HTTPException(409, f"You can own up to {max_teams} teams.")
         now = time.time()
         cur = conn.execute(
             "INSERT INTO teams(name, owner_id, created_at) VALUES (?,?,?)",
@@ -4191,7 +4952,6 @@ def delete_confession(cid: int,
 COMING_SOON_FEATURES = {
     "video-calls": "Video calls",
     "stories": "Stories / status",
-    "group-chat": "Group chat",
     "pdf-scanner": "PDF scanner",
     "mobile-apps": "Mobile apps",
     "cloud-import": "Cloud import",
@@ -4256,6 +5016,404 @@ def register_interest(body: InterestIn,
         conn.close()
 
 
+
+# ------------------------------------------------- Premium / Ultra billing
+# Razorpay Orders + Checkout (UPI/cards/netbanking/wallets as enabled on
+# the owner's Razorpay account). Keys come ONLY from env
+# (RAZORPAY_KEY_ID / RAZORPAY_KEY_SECRET / RAZORPAY_WEBHOOK_SECRET) and
+# are never hardcoded or sent to the browser except the public key id
+# Checkout needs. Without keys, billing endpoints return a clear 503
+# and pricing shows "payments not configured" — no fake checkout.
+# Model: one-time monthly purchase (30 days), no auto-debit mandate;
+# "cancel" stops renewal (access continues to period end). Signature
+# verification (checkout + webhook) is HMAC-SHA256 per Razorpay docs.
+import base64 as _b64
+import hashlib as _hashlib
+import hmac as _hmac
+import json as _json_lib
+import urllib.request as _urlreq
+
+BILLING_TIERS = ("premium", "ultra")
+
+
+def _billing_config() -> dict:
+    return {
+        "key_id": os.getenv("RAZORPAY_KEY_ID", "").strip(),
+        "key_secret": os.getenv("RAZORPAY_KEY_SECRET", "").strip(),
+        "webhook_secret": os.getenv(
+            "RAZORPAY_WEBHOOK_SECRET", "").strip(),
+        "premium_inr": int(os.getenv("PREMIUM_PRICE_INR", "149")),
+        "ultra_inr": int(os.getenv("ULTRA_PRICE_INR", "399")),
+        "days": int(os.getenv("PREMIUM_DAYS", "30")),
+    }
+
+
+def _billing_ready(cfg: dict) -> bool:
+    return bool(cfg["key_id"] and cfg["key_secret"])
+
+
+def _require_billing() -> dict:
+    cfg = _billing_config()
+    if not _billing_ready(cfg):
+        raise HTTPException(
+            503, "Payments are not configured yet — the site owner "
+                 "needs to set Razorpay keys. No charge was made.")
+    return cfg
+
+
+def _tier_price_paise(cfg: dict, tier: str) -> int:
+    return (cfg["premium_inr"] if tier == "premium"
+            else cfg["ultra_inr"]) * 100
+
+
+def _premium_tier_of(row) -> str | None:
+    """Active tier from a users row (premium_tier/premium_until)."""
+    tier = _col(row, "premium_tier")
+    until = _col(row, "premium_until") or 0
+    if tier in BILLING_TIERS and until > time.time():
+        return tier
+    return None
+
+
+def _is_premium(conn, user_id: int) -> str | None:
+    row = conn.execute(
+        "SELECT premium_tier, premium_until FROM users WHERE id = ?",
+        (user_id,)).fetchone()
+    return _premium_tier_of(row) if row else None
+
+
+def _create_razorpay_order(cfg: dict, amount_paise: int, receipt: str,
+                           notes: dict) -> dict:
+    """Create a Razorpay Order via REST (mocked in tests)."""
+    payload = _json_lib.dumps({
+        "amount": amount_paise, "currency": "INR",
+        "receipt": receipt, "notes": notes,
+    }).encode()
+    req = _urlreq.Request(
+        "https://api.razorpay.com/v1/orders", data=payload,
+        headers={"Content-Type": "application/json"})
+    auth = _b64.b64encode(
+        f"{cfg['key_id']}:{cfg['key_secret']}".encode()).decode()
+    req.add_header("Authorization", f"Basic {auth}")
+    try:
+        with _urlreq.urlopen(req, timeout=20) as res:
+            return _json_lib.loads(res.read().decode())
+    except Exception:
+        raise HTTPException(
+            502, "Could not reach Razorpay to create the order. "
+                 "No charge was made — please try again.")
+
+
+def _verify_checkout_signature(cfg: dict, order_id: str,
+                               payment_id: str, signature: str) -> bool:
+    expected = _hmac.new(
+        cfg["key_secret"].encode(),
+        f"{order_id}|{payment_id}".encode(),
+        _hashlib.sha256).hexdigest()
+    return _hmac.compare_digest(expected, signature or "")
+
+
+def _activate_premium(conn, user_id: int, tier: str, days: int) -> float:
+    now = time.time()
+    row = conn.execute(
+        "SELECT premium_tier, premium_until FROM users WHERE id = ?",
+        (user_id,)).fetchone()
+    current_until = (row["premium_until"] or 0) if row else 0
+    # Renewing/extending: stack days on remaining time. Upgrading
+    # Premium -> Ultra keeps remaining time and adds the new period.
+    base = max(now, current_until)
+    until = base + days * 86400
+    conn.execute(
+        "UPDATE users SET premium_tier = ?, premium_until = ?"
+        " WHERE id = ?", (tier, until, user_id))
+    conn.execute(
+        "INSERT INTO subscriptions(user_id, tier, status,"
+        " current_period_end, cancel_at_period_end, updated_at)"
+        " VALUES (?,?,?, ?,0,?)"
+        " ON CONFLICT(user_id) DO UPDATE SET tier = excluded.tier,"
+        " status = 'active',"
+        " current_period_end = excluded.current_period_end,"
+        " cancel_at_period_end = 0, updated_at = excluded.updated_at",
+        (user_id, tier, "active", until, now))
+    return until
+
+
+def _billing_view(conn, user) -> dict:
+    cfg = _billing_config()
+    tier = _premium_tier_of(user)
+    sub = conn.execute(
+        "SELECT * FROM subscriptions WHERE user_id = ?",
+        (user["id"],)).fetchone()
+    return {
+        "configured": _billing_ready(cfg),
+        "test_mode": cfg["key_id"].startswith("rzp_test_"),
+        "tier": tier,
+        "verified": tier is not None,
+        "premium_until": (_col(user, "premium_until")
+                          if tier else None),
+        "cancel_at_period_end": bool(
+            sub and sub["cancel_at_period_end"]),
+        "plans": [
+            {"tier": "premium", "name": "Premium",
+             "price_inr": cfg["premium_inr"], "days": cfg["days"],
+             "features": [
+                 "Verified badge ✓ on your profile",
+                 "Premium animated DP frame",
+                 "2× Wersely coins on activity",
+                 "Bigger limits (groups/teams you own)"]},
+            {"tier": "ultra", "name": "Ultra",
+             "price_inr": cfg["ultra_inr"], "days": cfg["days"],
+             "features": [
+                 "Everything in Premium",
+                 "Ultra verified badge + golden DP frame",
+                 "2× Wersely coins on activity",
+                 "Highest group/team limits"]},
+        ],
+        "note": ("Payments by Razorpay (UPI, cards, netbanking, "
+                 "wallets). One-time monthly purchase — no auto-debit. "
+                 + ("Test mode: use Razorpay test UPI/cards, no real "
+                    "money moves." if cfg["key_id"].startswith(
+                        "rzp_test_") else "")),
+    }
+
+
+@router.get("/billing/plans")
+def billing_plans(authorization: str | None = Header(default=None)):
+    cfg = _billing_config()
+    out = {
+        "ok": True,
+        "configured": _billing_ready(cfg),
+        "test_mode": cfg["key_id"].startswith("rzp_test_"),
+        "plans": [
+            {"tier": "premium", "name": "Premium",
+             "price_inr": cfg["premium_inr"], "days": cfg["days"]},
+            {"tier": "ultra", "name": "Ultra",
+             "price_inr": cfg["ultra_inr"], "days": cfg["days"]},
+        ],
+    }
+    if authorization:
+        try:
+            user = _current_user(authorization)
+            conn = _db()
+            try:
+                out["me"] = _billing_view(conn, user)
+            finally:
+                conn.close()
+        except HTTPException:
+            pass
+    return out
+
+
+@router.get("/billing/me")
+def billing_me(authorization: str | None = Header(default=None)):
+    user = _current_user(authorization)
+    conn = _db()
+    try:
+        return {"ok": True, "billing": _billing_view(conn, user)}
+    finally:
+        conn.close()
+
+
+class OrderIn(BaseModel):
+    tier: str = Field(max_length=10)
+
+
+@router.post("/billing/order")
+def billing_order(body: OrderIn,
+                  authorization: str | None = Header(default=None)):
+    user = _current_user(authorization)
+    if body.tier not in BILLING_TIERS:
+        raise HTTPException(400, "Choose Premium or Ultra.")
+    cfg = _require_billing()
+    amount = _tier_price_paise(cfg, body.tier)
+    receipt = f"wersely-{user['id']}-{int(time.time())}"
+    order = _create_razorpay_order(cfg, amount, receipt, {
+        "user_id": str(user["id"]), "username": user["username"],
+        "tier": body.tier})
+    order_id = order.get("id")
+    if not order_id:
+        raise HTTPException(502, "Razorpay did not return an order. "
+                                 "No charge was made.")
+    conn = _db()
+    try:
+        conn.execute(
+            "INSERT INTO payments(user_id, tier, amount_paise, currency,"
+            " razorpay_order_id, status, receipt_no, created_at)"
+            " VALUES (?,?,?,?,?,?,?,?)",
+            (user["id"], body.tier, amount, "INR", order_id,
+             "created", receipt, time.time()))
+        conn.commit()
+    finally:
+        conn.close()
+    return {
+        "ok": True, "key_id": cfg["key_id"], "order_id": order_id,
+        "amount": amount, "currency": "INR", "tier": body.tier,
+        "name": "Wersely", "description": f"Wersely {body.tier.title()}"
+        f" · {cfg['days']} days",
+        "prefill": {"name": user["username"]},
+        "test_mode": cfg["key_id"].startswith("rzp_test_"),
+    }
+
+
+class VerifyIn(BaseModel):
+    razorpay_order_id: str = Field(max_length=80)
+    razorpay_payment_id: str = Field(max_length=80)
+    razorpay_signature: str = Field(max_length=200)
+
+
+@router.post("/billing/verify")
+def billing_verify(body: VerifyIn,
+                   authorization: str | None = Header(default=None)):
+    user = _current_user(authorization)
+    cfg = _require_billing()
+    if not _verify_checkout_signature(
+            cfg, body.razorpay_order_id, body.razorpay_payment_id,
+            body.razorpay_signature):
+        raise HTTPException(400, "Payment signature verification "
+                                 "failed. If money was deducted, it is "
+                                 "auto-refunded by Razorpay/bank; "
+                                 "contact support with the payment id.")
+    conn = _db()
+    try:
+        pay = conn.execute(
+            "SELECT * FROM payments WHERE razorpay_order_id = ?"
+            " AND user_id = ?",
+            (body.razorpay_order_id, user["id"])).fetchone()
+        if pay is None:
+            raise HTTPException(404, "Order not found for this account.")
+        if pay["status"] != "paid":
+            conn.execute(
+                "UPDATE payments SET status = 'paid',"
+                " razorpay_payment_id = ?, paid_at = ? WHERE id = ?",
+                (body.razorpay_payment_id, time.time(), pay["id"]))
+            until = _activate_premium(conn, user["id"], pay["tier"],
+                                      cfg["days"])
+            conn.commit()
+        else:
+            until = _col(user, "premium_until")
+        fresh = conn.execute("SELECT * FROM users WHERE id = ?",
+                             (user["id"],)).fetchone()
+        return {"ok": True, "tier": pay["tier"],
+                "premium_until": until,
+                "billing": _billing_view(conn, fresh)}
+    finally:
+        conn.close()
+
+
+@router.post("/billing/webhook")
+async def billing_webhook(request: Request):
+    cfg = _billing_config()
+    if not cfg["webhook_secret"]:
+        raise HTTPException(503, "Webhook secret not configured.")
+    raw = await request.body()
+    signature = request.headers.get("x-razorpay-signature", "")
+    expected = _hmac.new(cfg["webhook_secret"].encode(), raw,
+                         _hashlib.sha256).hexdigest()
+    if not _hmac.compare_digest(expected, signature):
+        raise HTTPException(400, "Invalid webhook signature.")
+    try:
+        event = _json_lib.loads(raw.decode() or "{}")
+    except ValueError:
+        raise HTTPException(400, "Invalid webhook payload.")
+    event_id = request.headers.get("x-razorpay-event-id", "")
+    event_type = event.get("event", "")
+    entity = ((event.get("payload") or {}).get("payment") or {}).get(
+        "entity") or {}
+    order_id = entity.get("order_id")
+    payment_id = entity.get("id")
+    conn = _db()
+    try:
+        if event_id:
+            cur = conn.execute(
+                "INSERT OR IGNORE INTO webhook_events(event_id,"
+                " event_type, created_at) VALUES (?,?,?)",
+                (event_id, event_type, time.time()))
+            if not cur.rowcount:
+                conn.commit()
+                return {"ok": True, "duplicate": True}
+        pay = None
+        if order_id:
+            pay = conn.execute(
+                "SELECT * FROM payments WHERE razorpay_order_id = ?",
+                (order_id,)).fetchone()
+        if pay is not None and event_type in (
+                "payment.captured", "order.paid",
+                "subscription.activated", "subscription.charged"):
+            if pay["status"] != "paid":
+                conn.execute(
+                    "UPDATE payments SET status = 'paid',"
+                    " razorpay_payment_id = COALESCE(?,"
+                    " razorpay_payment_id), paid_at = ? WHERE id = ?",
+                    (payment_id, time.time(), pay["id"]))
+                _activate_premium(conn, pay["user_id"], pay["tier"],
+                                  cfg["days"])
+        elif pay is not None and event_type == "payment.failed":
+            conn.execute(
+                "UPDATE payments SET status = 'failed' WHERE id = ?"
+                " AND status != 'paid'", (pay["id"],))
+        elif event_type.startswith("refund.") and payment_id:
+            row = conn.execute(
+                "SELECT * FROM payments WHERE razorpay_payment_id = ?",
+                (payment_id,)).fetchone()
+            if row is not None:
+                conn.execute(
+                    "UPDATE payments SET status = 'refunded'"
+                    " WHERE id = ?", (row["id"],))
+                conn.execute(
+                    "UPDATE subscriptions SET status = 'refunded',"
+                    " updated_at = ? WHERE user_id = ?",
+                    (time.time(), row["user_id"]))
+                conn.execute(
+                    "UPDATE users SET premium_tier = NULL,"
+                    " premium_until = NULL WHERE id = ?",
+                    (row["user_id"],))
+        conn.commit()
+        return {"ok": True}
+    finally:
+        conn.close()
+
+
+@router.post("/billing/cancel")
+def billing_cancel(authorization: str | None = Header(default=None)):
+    user = _current_user(authorization)
+    conn = _db()
+    try:
+        if _premium_tier_of(user) is None:
+            raise HTTPException(400, "No active Premium/Ultra plan.")
+        conn.execute(
+            "UPDATE subscriptions SET cancel_at_period_end = 1,"
+            " updated_at = ? WHERE user_id = ?",
+            (time.time(), user["id"]))
+        conn.commit()
+        return {"ok": True,
+                "message": "Renewal cancelled. Your plan stays active "
+                           "until its expiry date; no auto-debit ever "
+                           "happens on Wersely.",
+                "billing": _billing_view(conn, user)}
+    finally:
+        conn.close()
+
+
+@router.get("/billing/invoices")
+def billing_invoices(authorization: str | None = Header(default=None)):
+    user = _current_user(authorization)
+    conn = _db()
+    try:
+        rows = conn.execute(
+            "SELECT * FROM payments WHERE user_id = ?"
+            " ORDER BY id DESC LIMIT 50", (user["id"],)).fetchall()
+        return {"ok": True, "invoices": [{
+            "id": r["id"], "tier": r["tier"],
+            "amount_inr": r["amount_paise"] / 100,
+            "currency": r["currency"], "status": r["status"],
+            "receipt_no": r["receipt_no"],
+            "razorpay_order_id": r["razorpay_order_id"],
+            "razorpay_payment_id": r["razorpay_payment_id"],
+            "created_at": r["created_at"], "paid_at": r["paid_at"],
+        } for r in rows]}
+    finally:
+        conn.close()
+
 # ------------------------------------------------- rules & consent exchange
 COMMUNITY_RULES = {
     "terms_version": TERMS_VERSION,
@@ -4263,7 +5421,7 @@ COMMUNITY_RULES = {
         "Friends & Chat is live now in the deployed edition — it is not "
         "coming soon. Create a free Social profile, send or accept friend "
         "requests, chat with unlimited messages that disappear after "
-        "24 hours, make audio-only voice calls, listen to original tracks ""together, react to messages, earn streaks/coins/badges, and ""(if you opt in) receive anonymous questions."
+        "24 hours, make audio-only voice calls (live now), group chat ""with accepted friends (live now), listen to original tracks ""together, react to messages, earn streaks/coins/badges, and ""(if you opt in) receive anonymous questions. Video calls are ""coming soon (concept preview only) — they are not live yet."
     ),
     "summary": (
         "Friends & Chat is live now. Wersely Social is optional and free; PDF tools never need an "
@@ -4272,9 +5430,9 @@ COMMUNITY_RULES = {
         "add friends. Your username is chosen once and is permanent — "
         "choose carefully, it can't be changed later; everything else is "
         "asked once at setup and edited only in your profile/settings. "
-        "Chat is friends-only (after a request is accepted) "
+        "Chat is friends-only (after a request is accepted), including ""live group chat with accepted friends, "
         "with unlimited messages per day, and accepted friends can make "
-        "audio-only voice calls (peer-to-peer; Wersely never records or "
+        "audio-only voice calls (live now, peer-to-peer; Wersely never ""records or "
         "monitors calls). Messages disappear after "
         "24 hours: each message is deleted from the live database 24 "
         "hours after it was sent, for both people (friends and accounts "
@@ -4301,6 +5459,9 @@ COMMUNITY_RULES = {
         "Kind conversation with accepted friends, from any region. "
         "Messages disappear after 24 hours (deleted 24 hours after "
         "sending, for both people).",
+        "Live group chat with accepted friends (create a group, add "
+        "friends, owner/admin manage members; text + picker GIFs only, "
+        "reactions, popups, messages disappear after 24 hours).",
         "Audio-only voice calls with accepted friends (never with "
         "strangers or blocked users). Calls are peer-to-peer and are "
         "not recorded or monitored by Wersely; ringing stops after "
@@ -4437,9 +5598,40 @@ COMMUNITY_RULES = {
         "block and report if anything feels wrong. Microphone access "
         "is asked by your browser only when you start or accept a call."
     ),
+    "group_chat": (
+        "Group chat is live now. Create a group with a name and emoji "
+        "and add accepted friends (owner/admins can add or remove "
+        "members; the owner can delete the group; anyone can leave). "
+        "Group messages are text and built-in picker GIFs only — no "
+        "attachments or links — and pass the same server-side safety "
+        "filter as 1:1 chat (offensive content, phone numbers, "
+        "emails, bank/OTP/ID details and illegal activity are blocked "
+        "before delivery, with the same strikes/mutes). Reactions and "
+        "message popups work in groups, unread counts are shown, and "
+        "every group message auto-deletes after 24 hours. Blocking "
+        "and reporting stay individual: messages from someone you "
+        "blocked are hidden from you in groups too, and you can "
+        "report a person (and their group message) at any time. "
+        "Video calls are coming soon as a concept preview only and "
+        "are not live; voice calls are live and audio-only."
+    ),
+    "premium": (
+        "Premium (₹149/month) and Ultra (₹399/month) are optional paid "
+        "plans via Razorpay (UPI/cards/netbanking/wallets), configurable "
+        "by the owner. One-time monthly purchase for 30 days — no "
+        "auto-debit mandate; cancelling stops renewal and access "
+        "continues to expiry. Benefits: verified badge, premium "
+        "animated DP frame, 2x activity coins, bigger group/team "
+        "limits. Core PDF tools and Friends & Chat stay free. Refunds: "
+        "duplicate/failed-but-debited payments are auto-refunded by "
+        "Razorpay/bank; for a paid plan that did not activate, contact "
+        "support with the payment id for refund or activation. "
+        "Activated plans are generally non-refundable for the period "
+        "used, except where law requires otherwise."
+    ),
     "message_alerts": (
         "When you are signed in, Wersely can show an in-app popup when "
-        "a friend messages you (sender name/DP and a short preview; "
+        "a friend messages you in 1:1 or group chat (sender/group name ""and a short preview; "
         "tap to open that chat), with an optional gentle sound and "
         "optional browser notifications while a Wersely tab is open. "
         "You can hide preview text in popups/notifications in your "
@@ -4615,7 +5807,7 @@ COMMUNITY_RULES = {
         "it was sent, for both people, and expired messages are never "
         "shown again), reports and moderation categories (metadata kept "
         "for safety, without deleted or blocked message text), and "
-        "exchange consent records, message reactions (deleted with "
+        "exchange consent records, group memberships/roles and group ""messages (auto-deleted after 24 hours, like 1:1 chat), message ""reactions (deleted with "
         "their message after 24 hours), anonymous questions and "
         "answers (the asker's account id is stored server-side for "
         "abuse reporting/blocking/review but is never shown to the "

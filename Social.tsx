@@ -7,7 +7,30 @@ import {
 } from 'lucide-react';
 import { GENDER_OPTIONS, STICKERS, loadProfile, rankFor, setGender, updateProfile, type Gender } from './personal';
 import { detectRegion } from './festivals';
-import StickerArt from './StickerArt';
+import StickerArt, { AnimatedDpToggle } from './StickerArt';
+// Emoji data (1923 Unicode emojis) lazy-loads when a picker first
+// opens, keeping the landing bundle light for ads/SEO traffic.
+type EmojiRow = [string, string, string, number];
+const EMOJI_CATEGORIES = [
+  { id: 'recent', label: 'Recent', icon: '🕐' },
+  { id: 'smileys', label: 'Smileys', icon: '😀' },
+  { id: 'people', label: 'People', icon: '👋' },
+  { id: 'animals', label: 'Animals', icon: '🐶' },
+  { id: 'food', label: 'Food', icon: '🍔' },
+  { id: 'activities', label: 'Activities', icon: '⚽' },
+  { id: 'travel', label: 'Travel', icon: '✈️' },
+  { id: 'objects', label: 'Objects', icon: '💡' },
+  { id: 'symbols', label: 'Symbols', icon: '❤️' },
+  { id: 'flags', label: 'Flags', icon: '🏳️' },
+];
+const SKIN_TONES = ['', '\u{1F3FB}', '\u{1F3FC}', '\u{1F3FD}',
+  '\u{1F3FE}', '\u{1F3FF}'];
+let emojiDataPromise: Promise<EmojiRow[]> | null = null;
+function loadEmojiData(): Promise<EmojiRow[]> {
+  emojiDataPromise = emojiDataPromise
+    || import('./emojiData').then((m) => m.EMOJIS as EmojiRow[]);
+  return emojiDataPromise;
+}
 
 // Wersely Social (server edition). Optional FREE profile — no email, no
 // lengthy signup; PDF tools never need one. The username is chosen once
@@ -64,6 +87,8 @@ interface SocialUser {
   rank_label?: string | null;
   gender?: string | null;
   relationship?: string;
+  premium_tier?: 'premium' | 'ultra' | null;
+  verified?: boolean;
   friendship_id?: number;
   last_message?: string | null;
   last_at?: number | null;
@@ -122,17 +147,33 @@ async function api<T>(path: string, init: RequestInit = {}): Promise<T> {
   return data as T;
 }
 
+export function VerifiedBadge({ tier }: { tier?: string | null }) {
+  if (!tier) return null;
+  return (
+    <span title={tier === 'ultra' ? 'Wersely Ultra' : 'Wersely Premium'}
+      aria-label={tier === 'ultra' ? 'Ultra verified' : 'Premium verified'}
+      className={`ml-1 inline-grid h-4 w-4 shrink-0 place-items-center rounded-full align-middle text-[10px] font-bold text-white ${tier === 'ultra' ? 'bg-gradient-to-br from-amber-400 to-yellow-600' : 'bg-accent'}`}>
+      ✓
+    </span>
+  );
+}
+
 function UserAvatar({ user, size = 'h-11 w-11' }: { user: SocialUser; size?: string }) {
   const sticker = STICKERS.find((s) => s.id === user.dp_sticker);
+  const frame = user.premium_tier === 'ultra'
+    ? 'ring-2 ring-amber-400 shadow-[0_0_10px_rgba(245,180,0,0.55)]'
+    : user.premium_tier === 'premium'
+      ? 'ring-2 ring-accent shadow-[0_0_8px_rgba(228,87,46,0.45)]'
+      : 'ring-2 ring-white';
   if (sticker) {
     return (
-      <span className={`inline-block shrink-0 overflow-hidden rounded-full ring-2 ring-white ${size}`} title={sticker.name}>
+      <span className={`inline-block shrink-0 overflow-hidden rounded-full ${frame} ${size}`} title={sticker.name}>
         <StickerArt sticker={sticker} />
       </span>
     );
   }
   return (
-    <span className={`grid shrink-0 place-items-center rounded-full bg-accent font-display font-semibold text-white ring-2 ring-white ${size}`} aria-hidden>
+    <span className={`grid shrink-0 place-items-center rounded-full bg-accent font-display font-semibold text-white ${frame} ${size}`} aria-hidden>
       {(user.username[0] || 'W').toUpperCase()}
     </span>
   );
@@ -143,7 +184,7 @@ function UserRow({ user, children }: { user: SocialUser; children?: React.ReactN
     <li className="flex items-center gap-3 rounded-2xl border border-ink/5 bg-white px-4 py-3 shadow-card">
       <UserAvatar user={user} />
       <div className="min-w-0 flex-1">
-        <p className="truncate font-semibold">{user.username}</p>
+        <p className="truncate font-semibold">{user.username}<VerifiedBadge tier={user.premium_tier} /></p>
         {user.rank_label && (
           <p className="text-xs text-ink/50">{user.rank_label}</p>
         )}
@@ -225,6 +266,20 @@ interface MessageToast {
   id: number; // message id — dedupe key
   from: SocialUser;
   preview: string;
+  group?: { id: number; name: string; emoji: string };
+}
+
+interface GroupConversationEntry {
+  id: number; name: string; emoji: string;
+  last_message?: string | null; last_message_id?: number | null;
+  last_sender_id?: number | null; last_sender_username?: string | null;
+  unread_count?: number;
+}
+
+function openGroupFromAlert(groupId: number) {
+  try { sessionStorage.setItem(OPEN_GROUP_KEY, String(groupId)); } catch { /* ignore */ }
+  if (window.location.hash !== '#/friends') window.location.hash = '#/friends';
+  window.dispatchEvent(new CustomEvent('wersely-open-group', { detail: groupId }));
 }
 
 type CallPhase = 'calling' | 'incoming' | 'active';
@@ -262,6 +317,7 @@ export function SocialAlerts() {
   const [now, setNow] = useState(Date.now());
   const prefsRef = useRef<AlertPrefs>(loadAlertPrefs());
   const seenRef = useRef<Map<number, number> | null>(null); // friendId -> last message id
+  const seenGroupRef = useRef<Map<number, number> | null>(null); // groupId -> last message id
   const tokenRef = useRef<string | null>(null);
   const callRef = useRef<CallState | null>(null);
   const pcRef = useRef<RTCPeerConnection | null>(null);
@@ -272,6 +328,7 @@ export function SocialAlerts() {
   const remoteSetRef = useRef(false);
   const rungRef = useRef<string | null>(null);
   const localIceBufferRef = useRef<Array<Record<string, unknown>>>([]);
+  const callAttemptRef = useRef(0); // invalidates stale async call setup
 
   const setCallBoth = useCallback((next: CallState | null) => {
     callRef.current = next;
@@ -284,6 +341,7 @@ export function SocialAlerts() {
   }, []);
 
   const cleanupCall = useCallback((notice?: string) => {
+    callAttemptRef.current += 1;
     try { pcRef.current?.close(); } catch { /* already closed */ }
     pcRef.current = null;
     streamRef.current?.getTracks().forEach((t) => t.stop());
@@ -331,7 +389,8 @@ export function SocialAlerts() {
         seenRef.current = null;
       }
       try {
-        const data = await api<{ me_id: number; conversations: ConversationEntry[] }>(
+        const data = await api<{ me_id: number; conversations: ConversationEntry[];
+          groups?: GroupConversationEntry[] }>(
           '/api/social/conversations');
         if (!alive) return;
         const first = seenRef.current === null;
@@ -372,6 +431,53 @@ export function SocialAlerts() {
           }
         }
         seenRef.current = seen;
+        // Group message popups (same prefs: sound / hide-preview /
+        // browser notification; never for own or already-open group).
+        const firstGroup = seenGroupRef.current === null;
+        const seenGroups = seenGroupRef.current || new Map<number, number>();
+        const openGroupId = (window as unknown as { __werselyOpenGroupId?: number })
+          .__werselyOpenGroupId;
+        for (const grp of data.groups || []) {
+          const lastId = grp.last_message_id || 0;
+          const prev = seenGroups.get(grp.id) || 0;
+          seenGroups.set(grp.id, Math.max(prev, lastId));
+          if (firstGroup || !lastId || lastId <= prev) continue;
+          if (grp.last_sender_id === data.me_id) continue;
+          if (openGroupId === grp.id && !document.hidden) continue;
+          const preview = prefsRef.current.hidePreview
+            ? 'New group message'
+            : `${grp.last_sender_username || 'Member'}: ${(grp.last_message || 'New message').slice(0, 80)}`;
+          const toastId = -lastId; // group ids never clash with 1:1 ids
+          setToasts((prevToasts) => {
+            if (prevToasts.some((t) => t.id === toastId)) return prevToasts;
+            return [...prevToasts, {
+              id: toastId,
+              from: { id: grp.last_sender_id || 0,
+                username: `${grp.emoji} ${grp.name}`, dp_sticker: null },
+              preview,
+              group: { id: grp.id, name: grp.name, emoji: grp.emoji },
+            }].slice(-3);
+          });
+          window.setTimeout(() => {
+            setToasts((prevToasts) => prevToasts.filter((t) => t.id !== toastId));
+          }, 7000);
+          if (prefsRef.current.sound) playChime();
+          if (document.hidden && 'Notification' in window
+              && Notification.permission === 'granted') {
+            try {
+              const note = new Notification(`${grp.emoji} ${grp.name} · Wersely`, {
+                body: preview,
+                tag: `wersely-group-${grp.id}`,
+              });
+              note.onclick = () => {
+                window.focus();
+                openGroupFromAlert(grp.id);
+                note.close();
+              };
+            } catch { /* notifications are best-effort */ }
+          }
+        }
+        seenGroupRef.current = seenGroups;
       } catch { /* session may have expired; stay quiet */ }
     };
     poll();
@@ -461,6 +567,9 @@ export function SocialAlerts() {
       }).catch(() => { /* candidate relay is best-effort */ });
     };
     pc.onconnectionstatechange = () => {
+      if (pc.connectionState === 'disconnected') {
+        flashNotice('Call connection interrupted — trying to reconnect…');
+      }
       if (pc.connectionState === 'failed') {
         void endCall('Call could not connect. Some strict networks need a TURN server — ask the site owner, or try another network.');
       }
@@ -481,10 +590,15 @@ export function SocialAlerts() {
 
   const startCall = useCallback(async (peer: SocialUser) => {
     if (callRef.current) { flashNotice('You are already in a call.'); return; }
+    const attempt = ++callAttemptRef.current;
     const callIdRef = { current: null as string | null };
     setCallBoth({ id: null, peer, phase: 'calling', startedAt: null, muted: false, busy: true });
     try {
       const stream = await getMic();
+      if (attempt !== callAttemptRef.current) {
+        stream.getTracks().forEach((t) => t.stop());
+        return; // user cancelled while mic permission was pending
+      }
       streamRef.current = stream;
       const pc = await makePeer(callIdRef);
       stream.getAudioTracks().forEach((t) => pc.addTrack(t, stream));
@@ -494,6 +608,12 @@ export function SocialAlerts() {
         method: 'POST',
         body: JSON.stringify({ sdp_offer: offer.sdp || '' }),
       });
+      if (attempt !== callAttemptRef.current) {
+        // Cancelled while connecting: end the just-created call too.
+        void api(`/api/social/calls/${data.call_id}/end`,
+          { method: 'POST' }).catch(() => {});
+        return;
+      }
       callIdRef.current = data.call_id;
       // Relay ICE candidates gathered before the call existed.
       const buffered = localIceBufferRef.current;
@@ -589,7 +709,10 @@ export function SocialAlerts() {
               if (prefsRef.current.sound) playChime();
             }
           }
-        } else if (callRef.current?.phase === 'incoming') {
+        } else if (callRef.current?.phase === 'incoming'
+            && !callRef.current.busy) {
+          // Not while Accept is in flight (mic prompt / answering):
+          // the ring disappears server-side once answered.
           cleanupCall('Missed call — it stopped ringing.');
         }
       } catch { /* stay quiet; next poll retries */ }
@@ -685,7 +808,8 @@ export function SocialAlerts() {
             <button type="button" className="flex min-w-0 flex-1 items-start gap-3 text-left"
               onClick={() => {
                 setToasts((prev) => prev.filter((t) => t.id !== toast.id));
-                openChatFromAlert(toast.from);
+                if (toast.group) openGroupFromAlert(toast.group.id);
+                else openChatFromAlert(toast.from);
               }}>
               <UserAvatar user={toast.from} size="h-10 w-10" />
               <span className="min-w-0">
@@ -823,7 +947,8 @@ const tzOffset = () => -new Date().getTimezoneOffset();
 const REACTION_EMOJIS = ['❤️', '😂', '😮', '😢', '👍', '🔥', '🎉', '🙏'];
 
 interface Reaction { emoji: string; count: number; mine: boolean;
-  users?: Array<{ id: number; username: string }> }
+  users?: Array<{ id: number; username: string;
+    dp_sticker?: string | null }> }
 
 function ReactionBar({ reactions, onReact, onRemove, light }: {
   reactions?: Reaction[];
@@ -842,7 +967,14 @@ function ReactionBar({ reactions, onReact, onRemove, light }: {
           className={`rounded-full px-2 py-0.5 text-xs font-semibold transition active:scale-90 ${
             r.mine ? 'bg-accent text-white'
               : light ? 'bg-white/20 text-paper' : 'bg-paper text-ink/70'}`}>
-          {r.emoji} {r.count}
+          <span className="inline-flex items-center gap-1">
+            {r.emoji} {r.count}
+            {(r.users || []).slice(0, 3).map((u) => (
+              <UserAvatar key={u.id} size="h-4 w-4"
+                user={{ id: u.id, username: u.username,
+                  dp_sticker: u.dp_sticker || null }} />
+            ))}
+          </span>
         </button>
       ))}
       <button type="button" aria-label="Add reaction" aria-expanded={open}
@@ -2050,6 +2182,735 @@ function ListenPanel({ chatWith, me }: {
 }
 
 
+
+// ------------------------------------------------- emoji package
+// Full Unicode emoji picker (bundled data in emojiData.ts — characters
+// + names only, rendered with the device emoji font; no copyrighted
+// emoji image packs). Categories, search by name, recent emojis and
+// skin-tone selection; inserts at the cursor. Emoji-only messages
+// render big, and emoji in normal messages animate ("live emoji").
+const RECENT_EMOJI_KEY = 'wersely-recent-emojis';
+const SKIN_TONE_KEY = 'wersely-emoji-skin-tone';
+
+function loadRecentEmojis(): string[] {
+  try {
+    const raw = JSON.parse(localStorage.getItem(RECENT_EMOJI_KEY) || '[]');
+    return Array.isArray(raw) ? raw.filter((e) => typeof e === 'string').slice(0, 32) : [];
+  } catch { return []; }
+}
+
+function rememberEmoji(emoji: string) {
+  try {
+    const next = [emoji, ...loadRecentEmojis().filter((e) => e !== emoji)].slice(0, 32);
+    localStorage.setItem(RECENT_EMOJI_KEY, JSON.stringify(next));
+  } catch { /* private mode */ }
+}
+
+function applySkinTone(emoji: string, supports: boolean, tone: string): string {
+  if (!supports || !tone || emoji.includes('\u200d')) return emoji;
+  return emoji.replace(/\ufe0f/g, '') + tone;
+}
+
+function EmojiPicker({ onPick }: { onPick: (emoji: string) => void }) {
+  const [emojis, setEmojis] = useState<EmojiRow[]>([]);
+  useEffect(() => {
+    let alive = true;
+    loadEmojiData().then((rows) => { if (alive) setEmojis(rows); })
+      .catch(() => {});
+    return () => { alive = false; };
+  }, []);
+  const [category, setCategory] = useState('smileys');
+  const [query, setQuery] = useState('');
+  const [recent, setRecent] = useState<string[]>(() => loadRecentEmojis());
+  const [toneIdx, setToneIdx] = useState<number>(() => {
+    try { return Math.min(5, Math.max(0, Number(localStorage.getItem(SKIN_TONE_KEY) || 0))); }
+    catch { return 0; }
+  });
+  const tone = SKIN_TONES[toneIdx] || '';
+  const q = query.trim().toLowerCase();
+  const shown: Array<[string, string, boolean]> = q
+    ? emojis.filter((e) => e[1].includes(q)).slice(0, 240)
+      .map((e) => [e[0], e[1], e[3] === 1])
+    : category === 'recent'
+      ? recent.map((e) => [e, e, false] as [string, string, boolean])
+      : emojis.filter((e) => e[2] === category)
+        .map((e) => [e[0], e[1], e[3] === 1]);
+  const pick = (emoji: string, supports: boolean) => {
+    const final = applySkinTone(emoji, supports, tone);
+    rememberEmoji(final);
+    setRecent(loadRecentEmojis());
+    onPick(final);
+  };
+  return (
+    <div aria-label="Emoji picker" className="border-t border-ink/5 bg-white px-4 py-3">
+      <div className="flex flex-wrap items-center gap-2">
+        <input value={query} onChange={(e) => setQuery(e.target.value)}
+          placeholder="Search emojis…" aria-label="Search emojis by name"
+          className="min-h-[44px] min-w-0 flex-1 rounded-full border border-ink/10 px-4 py-2 text-sm outline-none focus:border-accent" />
+        <span className="flex items-center gap-0.5" role="group" aria-label="Skin tone">
+          {SKIN_TONES.map((t, i) => (
+            <button key={i} type="button"
+              aria-label={i === 0 ? 'Default skin tone' : `Skin tone ${i}`}
+              aria-pressed={toneIdx === i}
+              onClick={() => {
+                setToneIdx(i);
+                try { localStorage.setItem(SKIN_TONE_KEY, String(i)); } catch { /* ignore */ }
+              }}
+              className={`grid min-h-[36px] min-w-[36px] place-items-center rounded-full text-lg transition active:scale-90 ${toneIdx === i ? 'bg-accent-soft ring-2 ring-accent' : 'hover:bg-paper'}`}>
+              {`✋${t}`}
+            </button>
+          ))}
+        </span>
+      </div>
+      {!q && (
+        <div className="mt-2 flex flex-wrap gap-1" role="tablist" aria-label="Emoji categories">
+          {EMOJI_CATEGORIES.map((c) => (
+            <button key={c.id} type="button" role="tab"
+              aria-selected={category === c.id}
+              onClick={() => setCategory(c.id)}
+              className={`min-h-[36px] rounded-full px-2.5 py-1 text-xs font-semibold transition active:scale-95 ${category === c.id ? 'bg-ink text-paper' : 'border border-ink/10 bg-white hover:border-accent'}`}>
+              <span aria-hidden>{c.icon}</span> {c.label}
+            </button>
+          ))}
+        </div>
+      )}
+      <div className="mt-2 grid max-h-64 grid-cols-8 gap-0.5 overflow-y-auto sm:grid-cols-10"
+        role="listbox" aria-label={q ? 'Emoji search results' : 'Emojis'}>
+        {shown.map(([emoji, name, supports], i) => (
+          <button key={`${emoji}-${i}`} type="button" title={name}
+            aria-label={name}
+            onClick={() => pick(emoji, supports)}
+            className="grid min-h-[40px] place-items-center rounded-xl text-2xl transition hover:scale-125 hover:bg-paper active:scale-95">
+            {applySkinTone(emoji, supports, tone)}
+          </button>
+        ))}
+        {shown.length === 0 && (
+          <p className="col-span-full py-6 text-center text-sm text-ink/45">
+            {category === 'recent' && !q
+              ? 'No recent emojis yet — pick one and it will show here.'
+              : 'No emojis match — try another search.'}
+          </p>
+        )}
+      </div>
+      <p className="mt-1.5 text-[11px] text-ink/40">
+        {emojis.length ? `${emojis.length.toLocaleString()} Unicode emojis` : 'Loading emojis…'} · tap to insert ·
+        emoji-only messages send big &amp; animated ✨
+      </p>
+    </div>
+  );
+}
+
+const EMOJI_CLUSTER_RE = /(\p{Extended_Pictographic}(?:\ufe0f|\p{Emoji_Modifier})?(?:\u200d\p{Extended_Pictographic}(?:\ufe0f|\p{Emoji_Modifier})?)*|[\u{1F1E6}-\u{1F1FF}]{2}|[#*0-9]\ufe0f?\u20e3)/gu;
+
+function emojiOnlyClusters(body: string): string[] | null {
+  const trimmed = body.trim();
+  if (!trimmed) return null;
+  const clusters = trimmed.match(EMOJI_CLUSTER_RE) || [];
+  const rest = trimmed.replace(EMOJI_CLUSTER_RE, '').trim();
+  if (!clusters.length || rest) return null;
+  return clusters;
+}
+
+/** Message text with live animated emoji; emoji-only = big display. */
+function MessageBody({ body }: { body: string }) {
+  const only = emojiOnlyClusters(body);
+  if (only && only.length <= 3) {
+    const size = only.length === 1 ? 'text-6xl' : only.length === 2 ? 'text-5xl' : 'text-4xl';
+    return (
+      <p className={`${size} leading-tight`} aria-label={body}>
+        {only.map((e, i) => (
+          <span key={i} aria-hidden className="emoji-big inline-block"
+            style={{ animationDelay: `${i * 0.18}s` }}>{e}</span>
+        ))}
+      </p>
+    );
+  }
+  const parts = body.split(EMOJI_CLUSTER_RE);
+  let emojiIdx = 0;
+  return (
+    <p className="whitespace-pre-wrap [overflow-wrap:anywhere]">
+      {parts.map((part, i) => {
+        if (part && /^(?:\p{Extended_Pictographic}|[\u{1F1E6}-\u{1F1FF}]|[#*0-9]\ufe0f?\u20e3)/u.test(part)
+          && emojiOnlyClusters(part)) {
+          emojiIdx += 1;
+          return (
+            <span key={i} className="emoji-live inline-block"
+              style={{ animationDelay: `${(emojiIdx % 5) * 0.15}s` }}>{part}</span>
+          );
+        }
+        return <span key={i}>{part}</span>;
+      })}
+    </p>
+  );
+}
+
+function insertAtCursor(
+  input: HTMLInputElement | null,
+  value: string,
+  setValue: (v: string) => void,
+  insert: string,
+) {
+  if (!input) { setValue(value + insert); return; }
+  const start = input.selectionStart ?? value.length;
+  const end = input.selectionEnd ?? value.length;
+  const next = value.slice(0, start) + insert + value.slice(end);
+  setValue(next.slice(0, 2000));
+  window.requestAnimationFrame(() => {
+    input.focus();
+    const pos = Math.min(start + insert.length, 2000);
+    try { input.setSelectionRange(pos, pos); } catch { /* ignore */ }
+  });
+}
+
+// ------------------------------------------------- group chat (live)
+// Create a group (name + emoji), add accepted friends, owner/admin
+// manage members, text + built-in GIFs + emoji picker, reactions,
+// unread counts, popups, 24-hour auto-delete — same moderation and
+// personal-data blocking as 1:1 chat. Report/block stay individual.
+interface GroupMember extends SocialUser { role: string }
+interface GroupChat {
+  id: number; name: string; emoji: string; owner_id: number;
+  my_role: string | null; member_count: number;
+  members: GroupMember[]; unread_count: number;
+  last_message?: string | null; last_message_id?: number | null;
+  last_sender_id?: number | null; last_sender_username?: string | null;
+  last_at?: number | null; created_at: number;
+}
+interface GroupMessage extends Message {
+  group_id: number;
+  sender?: SocialUser | null;
+}
+const GROUP_EMOJI_CHOICES = ['👥', '🎉', '🔥', '💬', '🌟', '🎮', '📚',
+  '🏏', '🎵', '❤️', '😂', '🚀', '🌈', '🍕', '⚽', '🎓', '💼', '🏠'];
+const OPEN_GROUP_KEY = 'wersely-open-group';
+
+function GroupsPanel({ me, friends }: { me: SocialUser; friends: SocialUser[] }) {
+  const [groups, setGroups] = useState<GroupChat[]>([]);
+  const [selectedId, setSelectedId] = useState<number | null>(null);
+  const [messages, setMessages] = useState<GroupMessage[]>([]);
+  const [draft, setDraft] = useState('');
+  const [error, setError] = useState('');
+  const [notice, setNotice] = useState('');
+  const [showCreate, setShowCreate] = useState(false);
+  const [name, setName] = useState('');
+  const [emoji, setEmoji] = useState('👥');
+  const [picked, setPicked] = useState<Set<number>>(new Set());
+  const [showMembers, setShowMembers] = useState(false);
+  const [showEmoji, setShowEmoji] = useState(false);
+  const [showGifs, setShowGifs] = useState(false);
+  const [gifs, setGifs] = useState<GifItem[]>([]);
+  const [addId, setAddId] = useState('');
+  const inputRef = useRef<HTMLInputElement>(null);
+  const scrollRef = useRef<HTMLDivElement>(null);
+  const selected = groups.find((g) => g.id === selectedId) || null;
+
+  const refresh = useCallback(async () => {
+    try {
+      const data = await api<{ groups: GroupChat[] }>('/api/social/groups');
+      setGroups(data.groups);
+    } catch { /* quiet */ }
+  }, []);
+
+  useEffect(() => {
+    refresh();
+    const id = window.setInterval(refresh, 5000);
+    return () => window.clearInterval(id);
+  }, [refresh]);
+
+  // Popup tap opens that group (also after navigating here).
+  useEffect(() => {
+    const open = (gid: number) => { setSelectedId(gid); setMessages([]); };
+    const onOpen = (e: Event) => open((e as CustomEvent<number>).detail);
+    window.addEventListener('wersely-open-group', onOpen);
+    try {
+      const pending = sessionStorage.getItem(OPEN_GROUP_KEY);
+      if (pending) {
+        sessionStorage.removeItem(OPEN_GROUP_KEY);
+        open(Number(pending));
+      }
+    } catch { /* ignore */ }
+    return () => window.removeEventListener('wersely-open-group', onOpen);
+  }, []);
+
+  useEffect(() => {
+    const w = window as unknown as { __werselyOpenGroupId?: number };
+    w.__werselyOpenGroupId = selectedId ?? undefined;
+    return () => { w.__werselyOpenGroupId = undefined; };
+  }, [selectedId]);
+
+  useEffect(() => {
+    if (!selectedId) return;
+    let alive = true;
+    const load = async () => {
+      try {
+        const data = await api<{ group: GroupChat; messages: GroupMessage[] }>(
+          `/api/social/groups/${selectedId}/messages?limit=200`);
+        if (!alive) return;
+        setMessages(data.messages.filter(isLiveMessage));
+        setGroups((prev) => prev.map(
+          (g) => (g.id === data.group.id ? data.group : g)));
+      } catch (err) {
+        if (alive) {
+          setError(err instanceof Error ? err.message : 'Group unavailable.');
+          setSelectedId(null);
+          refresh();
+        }
+      }
+    };
+    load();
+    const id = window.setInterval(load, 3000);
+    return () => { alive = false; window.clearInterval(id); };
+  }, [selectedId, refresh]);
+
+  useEffect(() => {
+    scrollRef.current?.scrollTo({ top: scrollRef.current.scrollHeight, behavior: 'smooth' });
+  }, [messages]);
+
+  const act = async (fn: () => Promise<{ message?: string; group?: GroupChat }>,
+    ok?: string) => {
+    setError(''); setNotice('');
+    try {
+      const data = await fn();
+      if (data.group) {
+        setGroups((prev) => {
+          const rest = prev.filter((g) => g.id !== data.group!.id);
+          return [data.group!, ...rest];
+        });
+      }
+      if (ok || data.message) setNotice(ok || data.message || '');
+      await refresh();
+      return true;
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Something went wrong.');
+      return false;
+    }
+  };
+
+  const create = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const done = await act(async () => {
+      const data = await api<{ group: GroupChat }>('/api/social/groups', {
+        method: 'POST',
+        body: JSON.stringify({
+          name: name.trim(), emoji, member_ids: Array.from(picked),
+        }),
+      });
+      setSelectedId(data.group.id);
+      return data;
+    }, 'Group created 🎉');
+    if (done) {
+      setShowCreate(false); setName(''); setPicked(new Set());
+    }
+  };
+
+  const send = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!selected || !draft.trim()) return;
+    const text = draft.trim();
+    setDraft(''); setError('');
+    try {
+      const data = await api<{ message: GroupMessage }>(
+        `/api/social/groups/${selected.id}/messages`,
+        { method: 'POST', body: JSON.stringify({ body: text }) });
+      setMessages((prev) => (prev.some((m) => m.id === data.message.id)
+        ? prev : [...prev, data.message]));
+      refresh();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Message could not be sent.');
+      setDraft(text);
+    }
+  };
+
+  const sendGif = async (gif: GifItem) => {
+    if (!selected) return;
+    setError('');
+    try {
+      const data = await api<{ message: GroupMessage }>(
+        `/api/social/groups/${selected.id}/messages`,
+        { method: 'POST', body: JSON.stringify({ gif_id: gif.id }) });
+      setMessages((prev) => (prev.some((m) => m.id === data.message.id)
+        ? prev : [...prev, data.message]));
+      setShowGifs(false);
+      refresh();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'GIF could not be sent.');
+    }
+  };
+
+  const toggleGifs = async () => {
+    const next = !showGifs;
+    setShowGifs(next);
+    if (next && gifs.length === 0) {
+      try {
+        const data = await api<{ gifs: GifItem[] }>('/api/social/gifs');
+        setGifs(data.gifs);
+      } catch (err) {
+        setError(err instanceof Error ? err.message : 'GIF picker could not load.');
+      }
+    }
+  };
+
+  const react = async (m: GroupMessage, emojiPick: string | null) => {
+    if (!selected) return;
+    try {
+      const r = await api<{ reactions: Reaction[] }>(
+        `/api/social/groups/${selected.id}/messages/${m.id}/reactions`,
+        emojiPick
+          ? { method: 'POST', body: JSON.stringify({ emoji: emojiPick }) }
+          : { method: 'DELETE' });
+      setMessages((prev) => prev.map(
+        (x) => (x.id === m.id ? { ...x, reactions: r.reactions } : x)));
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Reaction failed.');
+    }
+  };
+
+  const reportSender = async (m: GroupMessage) => {
+    await act(() => api('/api/social/report', {
+      method: 'POST',
+      body: JSON.stringify({
+        user_id: m.sender_id, group_message_id: m.id,
+        reason: 'Reported from group chat',
+      }),
+    }), 'Thanks — report saved for review. You can also block this person.');
+  };
+
+  const blockSender = async (m: GroupMessage) => {
+    const done = await act(
+      () => api(`/api/social/friends/${m.sender_id}/block`, { method: 'POST' }),
+      'Blocked. Their messages are now hidden from you, including in groups.');
+    if (done) {
+      setMessages((prev) => prev.filter((x) => x.sender_id !== m.sender_id));
+    }
+  };
+
+  const myRole = selected?.my_role;
+  const canManage = myRole === 'owner' || myRole === 'admin';
+  const addable = friends.filter(
+    (f) => selected && !selected.members.some((m) => m.id === f.id));
+
+  return (
+    <section aria-label="Group chat" className="rounded-2xl border border-ink/5 bg-white p-4 shadow-card">
+      <div className="flex flex-wrap items-center gap-2">
+        <h2 className="font-display text-xl font-semibold">
+          <span className="emoji-bounce inline-block" aria-hidden>👥</span>{' '}
+          Group chat{' '}
+          <span className="rounded-full bg-emerald-600 px-2 py-0.5 align-middle text-[10px] font-bold uppercase tracking-wider text-white">
+            Live now
+          </span>
+        </h2>
+        <button type="button" className={`${btnDark} ml-auto`}
+          onClick={() => setShowCreate((v) => !v)} aria-expanded={showCreate}>
+          <Users className="h-3.5 w-3.5" /> New group
+        </button>
+      </div>
+      <p className="mt-1 text-xs leading-relaxed text-ink/55">
+        Groups with accepted friends · text, emojis + built-in GIFs ·
+        reactions &amp; popups · messages disappear after 24 hours ·
+        same safety blocking as 1:1 chat. Voice calls are live
+        (audio-only); video calls are coming soon.
+      </p>
+      {notice && <p role="status" className="mt-2 text-sm font-medium text-accent">{notice}</p>}
+      {error && <p role="alert" className="mt-2 text-sm font-medium text-red-700">{error}</p>}
+
+      {showCreate && (
+        <form onSubmit={create} className="mt-3 space-y-3 rounded-2xl bg-paper p-4">
+          <div className="flex flex-wrap gap-2">
+            <input value={name} onChange={(e) => setName(e.target.value)}
+              required minLength={2} maxLength={60}
+              placeholder="Group name…" aria-label="Group name"
+              className="min-h-[44px] min-w-0 flex-1 rounded-full border border-ink/10 bg-white px-4 py-2 text-sm outline-none focus:border-accent" />
+            <span className="flex flex-wrap items-center gap-0.5" role="group" aria-label="Group emoji">
+              {GROUP_EMOJI_CHOICES.map((e) => (
+                <button key={e} type="button" aria-label={`Group emoji ${e}`}
+                  aria-pressed={emoji === e} onClick={() => setEmoji(e)}
+                  className={`grid min-h-[36px] min-w-[36px] place-items-center rounded-full text-lg transition active:scale-90 ${emoji === e ? 'bg-accent-soft ring-2 ring-accent' : 'hover:bg-white'}`}>
+                  {e}
+                </button>
+              ))}
+            </span>
+          </div>
+          <fieldset>
+            <legend className="text-xs font-semibold text-ink/60">
+              Add accepted friends ({picked.size} picked)
+            </legend>
+            {friends.length === 0 ? (
+              <p className="mt-1 text-sm text-ink/50">
+                Add friends first — groups are friends-only.
+              </p>
+            ) : (
+              <div className="mt-1.5 flex flex-wrap gap-1.5">
+                {friends.map((f) => (
+                  <button key={f.id} type="button"
+                    aria-pressed={picked.has(f.id)}
+                    onClick={() => setPicked((prev) => {
+                      const next = new Set(prev);
+                      if (next.has(f.id)) next.delete(f.id); else next.add(f.id);
+                      return next;
+                    })}
+                    className={`min-h-[36px] rounded-full px-3 py-1 text-xs font-semibold transition active:scale-95 ${picked.has(f.id) ? 'bg-ink text-paper' : 'border border-ink/15 bg-white hover:border-accent'}`}>
+                    {picked.has(f.id) ? '✓ ' : ''}{f.username}
+                  </button>
+                ))}
+              </div>
+            )}
+          </fieldset>
+          <button type="submit" disabled={name.trim().length < 2} className={btnDark}>
+            Create group {emoji}
+          </button>
+        </form>
+      )}
+
+      {groups.length === 0 ? (
+        <p className="mt-3 text-sm text-ink/50">
+          No groups yet — create one and add your friends 🎉
+        </p>
+      ) : (
+        <ul className="mt-3 space-y-2">
+          {groups.map((g) => (
+            <li key={g.id}>
+              <button type="button"
+                onClick={() => {
+                  setSelectedId(selectedId === g.id ? null : g.id);
+                  setMessages([]); setShowMembers(false);
+                }}
+                aria-expanded={selectedId === g.id}
+                className={`flex w-full items-center gap-3 rounded-2xl border px-4 py-3 text-left shadow-card transition active:scale-[0.99] ${selectedId === g.id ? 'border-accent bg-accent-soft/40' : 'border-ink/5 bg-white hover:border-accent/50'}`}>
+                <span className="grid h-11 w-11 shrink-0 place-items-center rounded-full bg-paper text-2xl" aria-hidden>
+                  {g.emoji}
+                </span>
+                <span className="min-w-0 flex-1">
+                  <span className="block truncate font-semibold">{g.name}</span>
+                  <span className="block truncate text-xs text-ink/50">
+                    {g.member_count} members
+                    {g.last_message
+                      ? ` · ${g.last_sender_username || ''}: ${g.last_message}`
+                      : ' · say hello 👋'}
+                  </span>
+                </span>
+                {g.unread_count > 0 && selectedId !== g.id && (
+                  <span aria-label={`${g.unread_count} unread messages`}
+                    className="grid min-h-[24px] min-w-[24px] shrink-0 place-items-center rounded-full bg-accent px-1.5 text-xs font-bold text-white">
+                    {g.unread_count > 99 ? '99+' : g.unread_count}
+                  </span>
+                )}
+              </button>
+            </li>
+          ))}
+        </ul>
+      )}
+
+      {selected && (
+        <div className="wersely-chat mt-3 overflow-hidden rounded-3xl border border-ink/5 bg-white shadow-card">
+          <header className="flex flex-wrap items-center gap-2 border-b border-ink/5 px-4 py-3">
+            <span className="text-2xl" aria-hidden>{selected.emoji}</span>
+            <div className="min-w-0 flex-1">
+              <p className="truncate font-semibold">{selected.name}</p>
+              <p className="truncate text-xs text-ink/50">
+                {selected.members.map((m) => m.username).join(', ')}
+              </p>
+            </div>
+            <button type="button" className={btnLight}
+              onClick={() => setShowMembers((v) => !v)} aria-expanded={showMembers}>
+              <Users className="h-3.5 w-3.5" /> Members
+            </button>
+            <button type="button" className={btnLight}
+              onClick={async () => {
+                const done = await act(
+                  () => api(`/api/social/groups/${selected.id}/leave`, { method: 'POST' }));
+                if (done) setSelectedId(null);
+              }}>
+              Leave
+            </button>
+            {myRole === 'owner' && (
+              <button type="button" className={btnLight}
+                onClick={async () => {
+                  const done = await act(
+                    () => api(`/api/social/groups/${selected.id}`, { method: 'DELETE' }),
+                    'Group deleted.');
+                  if (done) setSelectedId(null);
+                }}>
+                <Trash2 className="h-3.5 w-3.5" /> Delete group
+              </button>
+            )}
+          </header>
+
+          {showMembers && (
+            <div className="space-y-2 border-b border-ink/5 bg-paper/60 px-4 py-3">
+              <ul className="space-y-1.5">
+                {selected.members.map((m) => (
+                  <li key={m.id} className="flex flex-wrap items-center gap-2 text-sm">
+                    <UserAvatar user={m} size="h-8 w-8" />
+                    <span className="font-medium">{m.username}</span>
+                    <span className="rounded-full bg-white px-2 py-0.5 text-[11px] font-semibold text-ink/55">
+                      {m.role}
+                    </span>
+                    {canManage && m.id !== me.id && m.role !== 'owner'
+                      && !(myRole === 'admin' && m.role === 'admin') && (
+                      <button type="button" className={`${btnLight} ml-auto`}
+                        onClick={() => act(() => api(
+                          `/api/social/groups/${selected.id}/remove/${m.id}`,
+                          { method: 'POST' }), `${m.username} removed.`)}>
+                        Remove
+                      </button>
+                    )}
+                    {myRole === 'owner' && m.id !== me.id && m.role !== 'owner' && (
+                      <button type="button" className={btnLight}
+                        onClick={() => act(() => api(
+                          `/api/social/groups/${selected.id}/role`, {
+                            method: 'POST',
+                            body: JSON.stringify({
+                              user_id: m.id,
+                              role: m.role === 'admin' ? 'member' : 'admin',
+                            }),
+                          }))}>
+                        {m.role === 'admin' ? 'Make member' : 'Make admin'}
+                      </button>
+                    )}
+                  </li>
+                ))}
+              </ul>
+              {canManage && (
+                <form className="flex flex-wrap gap-2"
+                  onSubmit={async (e) => {
+                    e.preventDefault();
+                    if (!addId) return;
+                    const done = await act(() => api(
+                      `/api/social/groups/${selected.id}/members`, {
+                        method: 'POST',
+                        body: JSON.stringify({ user_id: Number(addId) }),
+                      }), 'Member added 🎉');
+                    if (done) setAddId('');
+                  }}>
+                  <select value={addId} onChange={(e) => setAddId(e.target.value)}
+                    aria-label="Add an accepted friend"
+                    className="min-h-[44px] min-w-0 flex-1 rounded-full border border-ink/10 bg-white px-3.5 py-2 text-sm outline-none focus:border-accent">
+                    <option value="">Add an accepted friend…</option>
+                    {addable.map((f) => (
+                      <option key={f.id} value={f.id}>{f.username}</option>
+                    ))}
+                  </select>
+                  <button type="submit" disabled={!addId} className={btnDark}>
+                    <UserPlus className="h-3.5 w-3.5" /> Add
+                  </button>
+                </form>
+              )}
+              <p className="text-[11px] text-ink/45">
+                Only accepted friends can be added. Blocking/reporting is
+                individual — a blocked person’s group messages stay hidden
+                from you.
+              </p>
+            </div>
+          )}
+
+          <div ref={scrollRef}
+            className="chat-shield-list max-h-[420px] space-y-2.5 overflow-y-auto bg-paper/60 px-4 py-4"
+            onCopy={(e) => e.preventDefault()}
+            onCut={(e) => e.preventDefault()}
+            onContextMenu={(e) => e.preventDefault()}
+            onDragStart={(e) => e.preventDefault()}>
+            {messages.length === 0 && (
+              <p className="py-8 text-center text-sm text-ink/45">
+                Say hello to the group 👋<br />
+                <span className="text-xs">
+                  Messages disappear after 24 hours. Text, emojis +
+                  built-in GIFs only — offensive content and
+                  phone/personal details are blocked automatically.
+                </span>
+              </p>
+            )}
+            {messages.map((m) => {
+              const mine = m.sender_id === me.id;
+              return (
+                <div key={m.id} className={`flex gap-2 ${mine ? 'justify-end' : 'justify-start'}`}>
+                  {!mine && m.sender && <UserAvatar user={m.sender} size="h-8 w-8" />}
+                  <div className={`max-w-[80%] rounded-2xl px-4 py-2.5 text-sm leading-relaxed shadow-card ${mine ? 'rounded-br-md bg-ink text-paper' : 'rounded-bl-md bg-white text-ink'}`}>
+                    {!mine && (
+                      <p className="mb-0.5 text-xs font-semibold text-accent">
+                        {m.sender?.username || 'Member'}
+                      </p>
+                    )}
+                    {m.kind === 'gif' && m.gif ? (
+                      <img src={m.gif.url} alt={`${m.gif.title} GIF`}
+                        title={m.gif.title} loading="lazy" draggable={false}
+                        className="w-52 max-w-full rounded-xl" />
+                    ) : (
+                      <MessageBody body={m.body} />
+                    )}
+                    <p className={`mt-1 text-right text-[10px] ${mine ? 'text-paper/50' : 'text-ink/35'}`}>
+                      {new Date(m.created_at * 1000).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}
+                    </p>
+                    <ReactionBar reactions={m.reactions} light={mine}
+                      onReact={(e) => react(m, e)}
+                      onRemove={() => react(m, null)} />
+                    {!mine && (
+                      <span className="mt-1 flex gap-2 text-[11px] font-semibold">
+                        <button type="button" className="text-ink/45 hover:text-accent"
+                          onClick={() => reportSender(m)}>
+                          <Flag className="mr-0.5 inline h-3 w-3" />Report
+                        </button>
+                        <button type="button" className="text-ink/45 hover:text-red-700"
+                          onClick={() => blockSender(m)}>
+                          <Ban className="mr-0.5 inline h-3 w-3" />Block
+                        </button>
+                      </span>
+                    )}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+
+          {showEmoji && (
+            <EmojiPicker onPick={(e) => insertAtCursor(
+              inputRef.current, draft, setDraft, e)} />
+          )}
+          {showGifs && (
+            <div className="border-t border-ink/5 bg-white px-4 py-3" aria-label="Group GIF picker">
+              <div className="grid max-h-64 grid-cols-3 gap-2 overflow-y-auto sm:grid-cols-4">
+                {gifs.map((g) => (
+                  <button key={g.id} type="button" onClick={() => sendGif(g)}
+                    aria-label={`Send GIF: ${g.title}`} title={g.title}
+                    className="overflow-hidden rounded-xl border border-ink/5 transition hover:scale-[1.03] focus:outline-none focus:ring-2 focus:ring-accent">
+                    <img src={g.url} alt="" loading="lazy" className="aspect-[4/3] w-full object-cover" />
+                    <span className="block truncate px-2 py-1 text-left text-[11px] font-medium text-ink/60">{g.emoji} {g.title}</span>
+                  </button>
+                ))}
+                {gifs.length === 0 && (
+                  <p className="col-span-full py-6 text-center text-sm text-ink/45">Loading GIFs…</p>
+                )}
+              </div>
+            </div>
+          )}
+          <form onSubmit={send} className="flex gap-2 border-t border-ink/5 px-4 py-3">
+            <button type="button" aria-expanded={showEmoji}
+              aria-label="Open emoji picker"
+              onClick={() => { setShowEmoji((v) => !v); setShowGifs(false); }}
+              className="grid min-h-[44px] min-w-[44px] shrink-0 place-items-center rounded-full border border-ink/15 bg-white text-xl transition hover:border-accent active:scale-95">
+              <span className="emoji-bounce inline-block" aria-hidden>😀</span>
+            </button>
+            <button type="button" onClick={() => { toggleGifs(); setShowEmoji(false); }}
+              aria-expanded={showGifs} aria-label="Open GIF picker"
+              className="inline-flex min-h-[44px] shrink-0 items-center rounded-full border border-ink/15 bg-white px-3.5 py-2.5 text-xs font-bold tracking-wide transition hover:border-accent hover:text-accent active:scale-95">
+              GIF
+            </button>
+            <input ref={inputRef} value={draft}
+              onChange={(e) => setDraft(e.target.value)}
+              placeholder={`Message ${selected.name}…`} maxLength={2000}
+              aria-label={`Message ${selected.name}`}
+              className="min-w-0 flex-1 rounded-full border border-ink/10 px-4 py-2.5 text-sm outline-none focus:border-accent" />
+            <button type="submit" disabled={!draft.trim()}
+              className="inline-flex min-h-[44px] shrink-0 items-center gap-1.5 rounded-full bg-ink px-4 py-2.5 text-sm font-semibold text-paper transition hover:bg-accent active:scale-95 disabled:opacity-50">
+              <Send className="h-4 w-4" /> Send
+            </button>
+          </form>
+        </div>
+      )}
+    </section>
+  );
+}
+
+
 export default function SocialPage() {
   const [me, setMe] = useState<SocialUser | null>(null);
   const [checking, setChecking] = useState(true);
@@ -2084,6 +2945,8 @@ export default function SocialPage() {
   const [messages, setMessages] = useState<Message[]>([]);
   const [draft, setDraft] = useState('');
   const [showGifs, setShowGifs] = useState(false);
+  const [showEmoji, setShowEmoji] = useState(false);
+  const chatInputRef = useRef<HTMLInputElement>(null);
   const [gifs, setGifs] = useState<GifItem[]>([]);
   const [gifQuery, setGifQuery] = useState('');
   const [gifCategory, setGifCategory] = useState('all');
@@ -2278,6 +3141,9 @@ export default function SocialPage() {
         method: 'POST', body: JSON.stringify(body),
       });
       localStorage.setItem(TOKEN_KEY, data.token);
+      if (mode === 'register') {
+        window.dispatchEvent(new CustomEvent('wersely:signup'));
+      }
       setMe(data.user);
       // The username is now selected once and permanent — mirror it into
       // the local profile so homepage setup never asks again either.
@@ -2841,6 +3707,7 @@ export default function SocialPage() {
                   friends-only and peer-to-peer; Wersely never records them.
                 </p>
                 <div className="mt-2.5 space-y-2 text-sm">
+                  <AnimatedDpToggle />
                   <label className="flex items-start gap-2.5">
                     <input type="checkbox" checked={alertPrefs.sound}
                       onChange={(e) => {
@@ -2932,6 +3799,7 @@ export default function SocialPage() {
               )}
             </section>
 
+            <GroupsPanel me={me} friends={friends} />
             <GamePanel me={me} />
             <PuzzlePanel />
             <ComplimentsPanel friends={friends} />
@@ -3093,7 +3961,7 @@ export default function SocialPage() {
                   <UserAvatar user={chatWith} />
                   <div className="min-w-0 flex-1">
                     <p className="truncate font-semibold">{chatWith.username}</p>
-                    <p className="text-xs text-ink/50">Unlimited messages · disappear after 24 hours · voice calls friends-only</p>
+                    <p className="text-xs text-ink/50">Unlimited messages · disappear after 24 hours · voice calls live (audio-only, friends-only) · video calls coming soon</p>
                     <p className="text-[11px] text-ink/40">🛡️ Screenshot shield on — best-effort only: a browser can’t fully block screenshots, and the other person could photograph their screen.</p>
                   </div>
                   <button type="button" className={btnDark}
@@ -3205,7 +4073,7 @@ export default function SocialPage() {
                               title={m.gif.title} loading="lazy" draggable={false}
                               className="w-52 max-w-full rounded-xl" />
                           ) : (
-                            <p className="whitespace-pre-wrap [overflow-wrap:anywhere]">{m.body}</p>
+                            <MessageBody body={m.body} />
                           )}
                           <p className={`mt-1 text-right text-[10px] ${mine ? 'text-paper/50' : 'text-ink/35'}`}>
                             {new Date(m.created_at * 1000).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}
@@ -3238,6 +4106,10 @@ export default function SocialPage() {
                   <p role="alert" className="border-t border-red-100 bg-red-50 px-5 py-3 text-sm font-medium text-red-700">
                     {chatError}
                   </p>
+                )}
+                {showEmoji && (
+                  <EmojiPicker onPick={(e) => insertAtCursor(
+                    chatInputRef.current, draft, setDraft, e)} />
                 )}
                 {showGifs && (
                   <div className="border-t border-ink/5 bg-white px-4 py-3" aria-label="GIF picker">
@@ -3276,12 +4148,18 @@ export default function SocialPage() {
                 )}
                 <form onSubmit={send} className="flex gap-2 border-t border-ink/5 px-4 py-3"
                   style={{ paddingBottom: 'calc(0.75rem + env(safe-area-inset-bottom, 0px))' }}>
-                  <button type="button" onClick={toggleGifs} aria-expanded={showGifs}
+                  <button type="button" aria-expanded={showEmoji}
+                    aria-label="Open emoji picker"
+                    onClick={() => { setShowEmoji((v) => !v); setShowGifs(false); }}
+                    className="grid min-h-[44px] min-w-[44px] shrink-0 place-items-center rounded-full border border-ink/15 bg-white text-xl transition hover:border-accent active:scale-95">
+                    <span className="emoji-bounce inline-block" aria-hidden>😀</span>
+                  </button>
+                  <button type="button" onClick={() => { toggleGifs(); setShowEmoji(false); }} aria-expanded={showGifs}
                     aria-label="Open GIF picker"
                     className="inline-flex min-h-[44px] shrink-0 items-center rounded-full border border-ink/15 bg-white px-3.5 py-2.5 text-xs font-bold tracking-wide transition hover:border-accent hover:text-accent active:scale-95">
                     GIF
                   </button>
-                  <input value={draft} onChange={(e) => setDraft(e.target.value)}
+                  <input ref={chatInputRef} value={draft} onChange={(e) => setDraft(e.target.value)}
                     placeholder={`Message ${chatWith.username}…`} maxLength={2000}
                     aria-label={`Message ${chatWith.username}`}
                     className="min-w-0 flex-1 rounded-full border border-ink/10 px-4 py-2.5 text-sm outline-none focus:border-accent" />
