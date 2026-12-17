@@ -9,6 +9,8 @@ import {
 import { CATEGORIES, TOOLS, toolById, type Tool } from './tools';
 // Code-split: WebGL shader + sticker gallery load after first paint.
 const WebGLHero = lazy(() => import('./WebGLHero'));
+// Small floating Wera AI popup (3D WebGL orb) — code-split, idle-started.
+const WeraPopup = lazy(() => import('./WeraBanner'));
 const CollectionSection = lazy(() =>
   import('./Collection').then((m) => ({ default: m.CollectionSection })),
 );
@@ -183,8 +185,8 @@ function PageShell({ title, sub, trail, children, wide = false }: {
 function Logo() {
   return (
     <a href="#/" className="flex items-center gap-2.5" aria-label="Wersely home">
-      <span className="grid h-9 w-9 place-items-center rounded-xl bg-ink text-paper shadow-card">
-        <svg viewBox="0 0 64 64" className="h-6 w-6" aria-hidden><path d="M6 12 L18 54 L32 27 L46 54 L58 12 L48 12 L41 36 L32 16 L23 36 L16 12 Z" fill="currentColor" /><circle cx="54" cy="54" r="5" fill="#C9A227" /></svg>
+      <span className="grid h-9 w-9 place-items-center rounded-xl bg-gradient-to-br from-[#0E2A33] via-ink to-[#2A1D4D] text-paper shadow-card ring-1 ring-white/10">
+        <svg viewBox="0 0 64 64" className="h-6 w-6" aria-hidden fill="none"><path d="M7 41 C16 55 48 55 57 37" stroke="#C9A227" strokeWidth="3" strokeLinecap="round" /><path d="M11 13 L22.5 47 L32 21 L41.5 47 L53 13" stroke="currentColor" strokeWidth="6.5" strokeLinecap="round" strokeLinejoin="round" /><circle cx="53" cy="9" r="3.4" fill="#C9A227" /></svg>
       </span>
       <span className="font-display text-[22px] font-semibold tracking-tight">Wersely</span>
     </a>
@@ -1126,16 +1128,9 @@ function Home() {
 
   return (
     <main>
-      {/* Wera AI coming-soon top strip — honest: concept only, not live */}
-      <div className="bg-gradient-to-r from-violet-700 via-fuchsia-600 to-amber-500 text-white">
-        <div className="mx-auto flex max-w-6xl flex-wrap items-center justify-center gap-x-3 gap-y-1 px-4 py-2 text-center text-[13px] font-medium sm:px-5">
-          <span className="rounded-full bg-white/20 px-2.5 py-0.5 text-[10px] font-bold uppercase tracking-wider">Coming soon</span>
-          <span>🤖 <strong>Wera AI coming soon</strong> — Ask Wera · summary · translate · write · resume · presentations · websites · posters · study helper</span>
-          <a href="#/coming-soon" className="font-bold underline decoration-white/60 underline-offset-2 hover:decoration-white">
-            See preview + Notify me →
-          </a>
-        </div>
-      </div>
+      {/* Wera AI — SMALL floating popup (not a banner), dismissible and
+          remembered; honest: coming soon, concept only, not live */}
+      <Suspense fallback={null}><WeraPopup /></Suspense>
       {/* Hero — WebGL ink-flow shader */}
       <section className="relative overflow-hidden bg-ink text-paper">
         <div aria-hidden className="pointer-events-none absolute inset-0 bg-[radial-gradient(70%_90%_at_78%_10%,rgba(193,95,60,0.38),transparent_60%),radial-gradient(50%_60%_at_12%_90%,rgba(201,162,39,0.22),transparent_60%),linear-gradient(160deg,#211812,#14100D_65%)]" />
@@ -1146,10 +1141,6 @@ function Home() {
             <p className="flex flex-wrap items-center gap-3 font-mono text-[11px] font-semibold uppercase tracking-[0.24em] text-paper/60">
               <span aria-hidden className="h-px w-10 bg-gold" />
               Privacy-first · No account needed
-              <a href="#/coming-soon"
-                className="rounded-full border border-fuchsia-300/40 bg-fuchsia-500/20 px-3 py-1 font-sans text-[11px] font-bold normal-case tracking-normal text-fuchsia-100 transition hover:bg-fuchsia-500/35">
-                🤖 Ask Wera · Wera AI coming soon
-              </a>
             </p>
             <h1 className="mt-4 font-display text-4xl font-semibold leading-[1.05] tracking-tight sm:text-6xl">
               Your Documents.
@@ -1704,8 +1695,9 @@ function ConceptPreview({ kind }: { kind: string }) {
       : 'Ask Wera about this PDF';
     return (
       <div aria-hidden className="relative h-40 overflow-hidden rounded-2xl bg-gradient-to-br from-violet-700 via-fuchsia-600 to-amber-400 p-3">
-        <div className="concept-float mx-auto w-fit rounded-full bg-white/90 px-3 py-1 text-xs font-bold text-violet-800 shadow">
-          🤖 {label}
+        <div className="concept-float mx-auto flex w-fit items-center gap-1.5 rounded-full bg-white/90 px-3 py-1 text-xs font-bold text-violet-800 shadow">
+          <svg viewBox="0 0 64 64" className="h-4 w-4" aria-hidden fill="none"><path d="M7 41 C16 55 48 55 57 37" stroke="#C9A227" strokeWidth="3" strokeLinecap="round" /><path d="M11 13 L22.5 47 L32 21 L41.5 47 L53 13" stroke="currentColor" strokeWidth="6.5" strokeLinecap="round" strokeLinejoin="round" /><circle cx="53" cy="9" r="3.4" fill="#C9A227" /></svg>
+          {label}
         </div>
         <div className="mx-auto mt-3 max-w-[240px] space-y-1.5">
           <p className="ml-auto w-fit rounded-2xl rounded-br-sm bg-white px-3 py-1.5 text-xs font-medium text-ink shadow">

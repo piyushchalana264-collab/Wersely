@@ -551,8 +551,12 @@ appropriate. This reduces risk; it is not a legal guarantee of zero risk.
   (including: never fake, buy or incentivise reviews). Paid search
   guidance lives in [GOOGLE_ADS.md](GOOGLE_ADS.md).
 
-- **Wera AI (coming soon, not live):** homepage top strip + hero badge and
-  Coming Soon concept previews for Wera AI: Ask Wera / summary / translate / write-rewrite /
+- **Wera AI (coming soon, not live):** a small dismissible floating popup
+  on the homepage (glass pill, Wersely "W" logo mark over a 3D WebGL orb —
+  fresnel sphere, orbiting particles, pointer parallax; lazy/idle-started,
+  ~30fps + DPR-capped on phones, static CSS orb fallback, reduced-motion
+  safe, dismissal remembered in the browser, colours follow the Aurora /
+  Ink Flow theme) and Coming Soon concept previews for Wera AI: Ask Wera / summary / translate / write-rewrite /
   resume / presentation maker / website builder / poster-image maker /
   study helper, with Notify-me interest (`wera-ask-pdf`, `wera-summary`, `wera-translate`,
   `wera-write`, `wera-resume`, `wera-presentation`, `wera-website`,
