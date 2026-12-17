@@ -21,6 +21,12 @@ import StickerArt from './StickerArt';
 // in any region, emails, bank/OTP/ID details) and illegal solicitation
 // before delivery. Social handles move only via consent-based Exchange
 // socials (both accept, terms recorded) — never as free text.
+// Chat screenshot shield is BEST-EFFORT only: a web page cannot guarantee
+// a blank OS screenshot. We blank/blur the chat when the tab/window loses
+// focus, blank + try to clear the clipboard on PrintScreen, lock
+// selection/copy/context-menu/long-press in the message list, watermark
+// it with the viewer's username + date, and blank chat when printing.
+// The other person could still photograph the screen — copy says so.
 
 const TOKEN_KEY = 'wersely-social-token';
 
@@ -188,6 +194,7 @@ export default function SocialPage() {
   const [gifQuery, setGifQuery] = useState('');
   const [gifCategory, setGifCategory] = useState('all');
   const [chatError, setChatError] = useState('');
+  const [chatShielded, setChatShielded] = useState(false);
   const [termsOk, setTermsOk] = useState(false);
   const [exchanges, setExchanges] = useState<Exchange[]>([]);
   const [showExchangeForm, setShowExchangeForm] = useState(false);
@@ -286,6 +293,61 @@ export default function SocialPage() {
   useEffect(() => {
     scrollRef.current?.scrollTo({ top: scrollRef.current.scrollHeight, behavior: 'smooth' });
   }, [messages]);
+
+  // Best-effort screenshot shield, chat only. A browser cannot fully
+  // block OS screenshots (and never a photo of the screen), so this
+  // blanks the message list whenever capture is likely: tab hidden,
+  // window blur, page hide, print, and PrintScreen / common capture
+  // shortcuts (also attempting to clear the clipboard). It unblanks
+  // when the user returns focus to the chat.
+  useEffect(() => {
+    if (!chatWith) { setChatShielded(false); return; }
+    let timer = 0;
+    const shield = () => setChatShielded(true);
+    const unshield = () => {
+      window.clearTimeout(timer);
+      timer = window.setTimeout(() => {
+        if (!document.hidden && document.hasFocus()) setChatShielded(false);
+      }, 250);
+    };
+    const shieldBriefly = () => {
+      shield();
+      window.clearTimeout(timer);
+      timer = window.setTimeout(() => {
+        if (!document.hidden && document.hasFocus()) setChatShielded(false);
+      }, 2500);
+    };
+    const onVisibility = () => (document.hidden ? shield() : unshield());
+    const onKey = (e: KeyboardEvent) => {
+      const captureCombo =
+        e.key === 'PrintScreen' ||
+        ((e.metaKey || e.ctrlKey) && e.shiftKey &&
+          ['3', '4', '5', 's', 'S'].includes(e.key));
+      if (!captureCombo) return;
+      shieldBriefly();
+      // Best effort: overwrite a PrintScreen clipboard capture.
+      try { navigator.clipboard?.writeText('').catch(() => {}); } catch { /* denied */ }
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+    window.addEventListener('blur', shield);
+    window.addEventListener('focus', unshield);
+    window.addEventListener('pagehide', shield);
+    window.addEventListener('beforeprint', shield);
+    window.addEventListener('afterprint', unshield);
+    window.addEventListener('keyup', onKey);
+    window.addEventListener('keydown', onKey);
+    return () => {
+      window.clearTimeout(timer);
+      document.removeEventListener('visibilitychange', onVisibility);
+      window.removeEventListener('blur', shield);
+      window.removeEventListener('focus', unshield);
+      window.removeEventListener('pagehide', shield);
+      window.removeEventListener('beforeprint', shield);
+      window.removeEventListener('afterprint', unshield);
+      window.removeEventListener('keyup', onKey);
+      window.removeEventListener('keydown', onKey);
+    };
+  }, [chatWith]);
 
   const auth = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -988,7 +1050,7 @@ export default function SocialPage() {
             </section>
           </div>
 
-          <section aria-label="Chat" className="flex min-h-[480px] flex-col overflow-hidden rounded-3xl border border-ink/5 bg-white shadow-card lg:sticky lg:top-24 lg:max-h-[calc(100dvh-8rem)]">
+          <section aria-label="Chat" className="wersely-chat flex min-h-[480px] flex-col overflow-hidden rounded-3xl border border-ink/5 bg-white shadow-card lg:sticky lg:top-24 lg:max-h-[calc(100dvh-8rem)]">
             {chatWith ? (
               <>
                 <header className="flex items-center gap-3 border-b border-ink/5 px-5 py-4">
@@ -996,6 +1058,7 @@ export default function SocialPage() {
                   <div className="min-w-0 flex-1">
                     <p className="truncate font-semibold">{chatWith.username}</p>
                     <p className="text-xs text-ink/50">Unlimited messages · disappear after 24 hours</p>
+                    <p className="text-[11px] text-ink/40">🛡️ Screenshot shield on — best-effort only: a browser can’t fully block screenshots, and the other person could photograph their screen.</p>
                   </div>
                   <button type="button" className={btnLight}
                     onClick={() => setShowExchangeForm((v) => !v)}>
@@ -1067,7 +1130,20 @@ export default function SocialPage() {
                     Exchange request sent — handles stay hidden unless {chatWith.username} accepts too.
                   </p>
                 )}
-                <div ref={scrollRef} className="flex-1 space-y-2.5 overflow-y-auto bg-paper/60 px-5 py-4">
+                <div className="relative flex min-h-0 flex-1 flex-col">
+                <div ref={scrollRef}
+                  className="chat-shield-list min-h-0 flex-1 space-y-2.5 overflow-y-auto bg-paper/60 px-5 py-4"
+                  onCopy={(e) => e.preventDefault()}
+                  onCut={(e) => e.preventDefault()}
+                  onContextMenu={(e) => e.preventDefault()}
+                  onDragStart={(e) => e.preventDefault()}>
+                  <div aria-hidden className="chat-watermark">
+                    {Array.from({ length: 14 }).map((_, i) => (
+                      <span key={i}>@{me.username} · {new Date().toLocaleDateString()}</span>
+                    ))}
+                  </div>
+                  <div aria-hidden={chatShielded}
+                    className={chatShielded ? 'chat-shield-blurred' : undefined}>
                   {messages.length === 0 && (
                     <p className="py-10 text-center text-sm text-ink/45">
                       Say hello to {chatWith.username} 👋<br />
@@ -1082,7 +1158,7 @@ export default function SocialPage() {
                           mine ? 'rounded-br-md bg-ink text-paper' : 'rounded-bl-md bg-white text-ink'}`}>
                           {m.kind === 'gif' && m.gif ? (
                             <img src={m.gif.url} alt={`${m.gif.title} GIF`}
-                              title={m.gif.title} loading="lazy"
+                              title={m.gif.title} loading="lazy" draggable={false}
                               className="w-52 max-w-full rounded-xl" />
                           ) : (
                             <p className="whitespace-pre-wrap [overflow-wrap:anywhere]">{m.body}</p>
@@ -1094,6 +1170,22 @@ export default function SocialPage() {
                       </div>
                     );
                   })}
+                  </div>
+                </div>
+                {chatShielded && (
+                  <div role="status" aria-label="Chat hidden by screenshot shield"
+                    className="absolute inset-0 z-10 grid place-items-center bg-paper px-8 text-center">
+                    <div>
+                      <p className="text-4xl" aria-hidden>🛡️</p>
+                      <p className="mt-2 font-display text-xl font-semibold">Chat hidden</p>
+                      <p className="mt-1 text-xs leading-relaxed text-ink/50">
+                        Screenshot shield is on. Come back to this tab to keep
+                        chatting. Protection is best-effort — a browser can’t
+                        fully block screenshots.
+                      </p>
+                    </div>
+                  </div>
+                )}
                 </div>
                 {chatError && (
                   <p role="alert" className="border-t border-red-100 bg-red-50 px-5 py-3 text-sm font-medium text-red-700">

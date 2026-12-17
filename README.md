@@ -70,7 +70,7 @@ node tests/test_stickers.mjs  # gender-wise character pools (47)
 Generates sample PDFs/images/Office files and exercises every endpoint,
 including invalid files, wrong passwords and one-time download tokens.
 Social tests cover auth + terms acceptance, friend-request flow,
-chat-only-after-accept, offensive/personal-data/illegal messages blocked
+chat-only-after-accept, 24-hour disappearing messages (expiry, purge, preview clearing, GIF expiry, report-metadata survival), offensive/personal-data/illegal messages blocked
 pre-delivery + strikes/mute, innocent numbers passing, self-harm support,
 child-safety zero tolerance, consent-based social exchange
 (accept/decline/revoke/cooldown), block/report, sending 105 messages
@@ -90,7 +90,7 @@ People-directory discovery/exclusions, rank display toggle, region never exposed
 | Protect (AES-256), Unlock, Redact (true removal), Security check | ✅ Working | PyMuPDF / pypdf |
 | Repair, Compare (text diff), Metadata view/edit, File info | ✅ Working | PyMuPDF |
 | OCR | ✅ Working **with OCRmyPDF + Tesseract** | Included in Docker image; clear 503 otherwise |
-| Wersely Social (optional free profile) | ✅ Working | No-email profile with optional bio, open-to-add-friends toggle + People directory, friend requests, chat only after accept, **unlimited messages/day**, server-side safety blocks offensive/personal-data/illegal messages pre-delivery + strikes/mute, consent-based social-handle exchange, text + built-in original GIF picker only (no attachments), block/report, permanent self-service account deletion (password + confirmation, full cascade, username reusable) + reset-this-device. SQLite storage |
+| Wersely Social (optional free profile) | ✅ Working | No-email profile with optional bio, open-to-add-friends toggle + People directory, friend requests, chat only after accept, **unlimited messages/day**, **messages disappear after 24 hours** (deleted from the live DB 24h after sending, for both people; report/moderation metadata kept without message text), server-side safety blocks offensive/personal-data/illegal messages pre-delivery + strikes/mute, consent-based social-handle exchange, text + built-in original GIF picker only (no attachments), block/report, permanent self-service account deletion (password + confirmation, full cascade, username reusable) + reset-this-device. SQLite storage |
 | Subscriptions, payments | 🚧 Architecture only | Freemium pricing UI present; **no fake checkout**. Payment gateway integration is a later phase |
 | Visual page-thumbnail organizer / PDF.js preview | 🚧 Later phase | Organize currently uses page-order input with file reordering in the upload list |
 
@@ -103,9 +103,40 @@ People-directory discovery/exclusions, rank display toggle, region never exposed
   regional format incl. spelled-out digits, emails, off-platform handles,
   bank/card/OTP details, government IDs, precise addresses) and illegal
   solicitation are blocked on the server before delivery — blocked text is
-  never stored. Automated filtering is not perfect; block/report included.
+  never stored. **Messages disappear after 24 hours:** every text/GIF
+  message is deleted from the live database 24 hours after it was sent, for
+  both people (lazy purge on social activity/startup plus an hourly
+  in-process cleanup; expired messages are filtered from chat lists and
+  conversation previews even before purge). Friends/accounts and consent
+  exchanges remain; report/moderation metadata (who/when/category/strikes)
+  is kept without the deleted message text (`reports.message_id` is cleared
+  on purge). Screenshots and host backups/snapshots (if enabled, until
+  provider rotation) cannot be recalled. **Screenshot shield
+  (best-effort):** chat blanks on tab/window focus loss and print,
+  PrintScreen blanks it and attempts clipboard clear, selection/copy/
+  context-menu/long-press is locked in the message list (input stays
+  usable), printing blanks chat, and a faint repeating watermark shows
+  the viewer's username + date. Honest limit: a web page cannot
+  guarantee a blank OS screenshot — a browser cannot fully block
+  screenshots and the other person could photograph the screen; copy
+  in chat/Rules/Privacy and `GET /api/social/rules`
+  (`screenshot_protection`) says so. Chats are checked server-side
+  before delivery, so they are not end-to-end encrypted. Automated
+  filtering is not perfect; block/report included — report harmful messages
+  before they expire.
   Social handles move only via consent-based Exchange socials (both accept,
   consent record stored, revocable, decline cooldown).
+- **Socialising responsibility:** Wersely provides safety tools
+  (friends-only chat, server-side blocking, consent-based exchange,
+  block/report) but **cannot guarantee** the identity, behaviour or safety
+  of any user, on or off Wersely, and does not verify identity. Users are
+  responsible for their own actions and decisions when socialising — who
+  they accept, what they share, whether they exchange handles, and any
+  off-platform contact. Never share phone numbers, passwords, OTPs, money
+  or home address; block and report if anything feels wrong. This
+  disclaimer appears on the Friends page, in the consent-exchange popup,
+  Terms, Privacy, Community Rules, FAQ, and `GET /api/social/rules`
+  (`socialising_responsibility` field).
 - **Delete account & all data:** profile → “Delete my account & all data”
   (password re-entry + explicit confirmation popup; wrong-password attempts
   throttled) permanently cascade-deletes the account, sessions, bio/DP,
@@ -148,6 +179,7 @@ People-directory discovery/exclusions, rank display toggle, region never exposed
 | `PORT` | `8000` | Listen port (Render sets this) |
 | `WERSELY_DB_PATH` | `data/wersely.db` | SQLite file for social accounts/chat |
 | `SOCIAL_BURST_PER_MINUTE` | `30` | Anti-spam burst cap per user (messages are otherwise **unlimited per day**) |
+| `SOCIAL_MESSAGE_CLEANUP_SECONDS` | `3600` | How often the in-process cleanup purges messages older than 24 hours (`0` disables the timer; lazy purge on social activity/startup still applies) |
 | `SOCIAL_SESSION_DAYS` | `30` | Social session lifetime |
 | `SOCIAL_SEVERE_MUTE_DAYS` | `30` | Immediate mute for child-safety violations |
 | `SOCIAL_EXCHANGE_COOLDOWN_HOURS` | `24` | Wait before re-requesting a declined/revoked social exchange |
@@ -220,7 +252,11 @@ Made with ❤️
   existing friends/chat unaffected) plus a rank display toggle. Region is
   auto-detected, silent, and never shown on profiles/People/friends/chat.
   Discover people, send/accept friend requests, then chat with **unlimited
-  messages per day** (only a per-minute anti-spam burst cap). **No attachments in chat** — no files, images, videos, documents, voice notes, outside GIF/media links, data URLs or pasted file data; the only visual messages are GIFs from the built-in picker (original Wersely animated assets in `backend/app/gifs.py`, catalog ids validated server-side, no external GIF service). Server-side
+  messages per day** (only a per-minute anti-spam burst cap).
+  **Messages disappear after 24 hours** — deleted from the live database
+  24 hours after sending, for both people; friends/accounts remain and
+  report/moderation metadata is kept without the deleted text.
+  **No attachments in chat** — no files, images, videos, documents, voice notes, outside GIF/media links, data URLs or pasted file data; the only visual messages are GIFs from the built-in picker (original Wersely animated assets in `backend/app/gifs.py`, catalog ids validated server-side, no external GIF service). Server-side
   safety blocks before delivery: offensive content (incl. leetspeak/spaced/
   repeated-letter evasions), **personal data** (phone numbers in IN/US/UK/
   UAE and other formats incl. spelled-out digits, emails, WhatsApp/Telegram/
@@ -238,7 +274,10 @@ Made with ❤️
   only after **both** accept (consent record: both user ids, timestamps,
   terms version). Decline shares nothing and erases the offered handle;
   either side can revoke/hide later; a cooldown prevents re-request spam.
-  Phone numbers in the handle field are rejected.
+  Phone numbers in the handle field are rejected. The popup states
+  Wersely cannot guarantee the other person's identity, behaviour or
+  safety on or off the platform, and that exchanging handles / any
+  off-platform contact is each user's own decision and responsibility.
 - **⚠️ Social storage caveat:** accounts/friends/chat live in SQLite
   (`WERSELY_DB_PATH`). With Docker Compose they persist in a named volume.
   On Render's **free plan the disk is ephemeral** — social data resets on
@@ -259,6 +298,16 @@ Made with ❤️
   review them before a public launch**, especially for your country/region,
   child-safety reporting duties, data-protection law, and age limits
   (UI states 13+ or local minimum, whichever is higher).
+- **Disappearing messages:** messages are deleted from the live DB 24
+  hours after sending (both sides; previews clear). Cleanup runs hourly
+  in-process and lazily whenever the social DB is opened, so a sleeping
+  free-plan service purges on wake and expired rows are never shown.
+  Report rows keep who/when/reason with `message_id` cleared on purge —
+  review/report harmful content before it expires.
+- **Screenshot shield:** best-effort only (focus-loss/print blanking,
+  PrintScreen blank + clipboard-clear attempt, copy lock, viewer
+  watermark). It cannot guarantee a blank OS screenshot and cannot
+  stop a photo of the screen — never promise users otherwise.
 - **Reviewing reports:** reports and auto-flags are rows in SQLite:
   ```bash
   sqlite3 data/wersely.db "SELECT r.id, r.reason, r.created_at,
@@ -286,7 +335,12 @@ Made with ❤️
   coded language, images, or off-platform behaviour, and can occasionally
   block innocent messages (e.g. a long order number). It is a safety layer,
   not a compliance guarantee. Keep block/report prominent, review reports,
-  and act on them.
+  and act on them. The socialising-responsibility disclaimer (no guarantee
+  of any user's identity/behaviour/safety on or off platform; users are
+  responsible for their own socialising decisions) is shown across the
+  Friends page, consent popup, Terms/Privacy/Rules/FAQ and the rules API —
+  it sets expectations but does not remove owner duties (moderation,
+  report handling, child-safety and data-protection obligations).
 
 ## Live emoji, celebrations & differentiators
 

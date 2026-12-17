@@ -46,6 +46,16 @@ export function RulesSection() {
         they expire; report/moderation metadata (who, when, category, strikes)
         is kept for safety without retaining the deleted message text.
       </p>
+      <h3 className="mt-5 font-semibold text-ink">🛡️ Screenshot shield (best-effort)</h3>
+      <p className="mt-2">
+        Chat has a screenshot shield: it blanks when the tab or window loses
+        focus or printing starts, PrintScreen blanks it and tries to clear
+        the clipboard, selection/copy in the message list is locked, and a
+        faint watermark shows who was viewing. But protection is
+        <strong> best-effort only</strong> — a browser cannot fully block
+        screenshots, and the other person could photograph their screen.
+        Never share anything you couldn’t bear being kept.
+      </p>
     </div>
     <div>
       <h3 className="font-semibold text-ink">🚫 Not allowed</h3>
@@ -97,7 +107,11 @@ export function TermsSection() {
     <li><strong>Messages disappear after 24 hours:</strong> each message is
       deleted from the live database 24 hours after it was sent, for both
       people. Friends and accounts remain, and report/moderation metadata is
-      kept without the deleted message text. Screenshots can’t be recalled.</li>
+      kept without the deleted message text. Screenshots can’t be recalled.
+      Chat screenshot protection is best-effort only (blanking on focus
+      loss/print, PrintScreen blanking, copy lock, viewer watermark): a
+      browser cannot fully block screenshots, and the other person could
+      photograph their screen.</li>
     <li>Exchange socials records both users’ consent, timestamps and terms version.
       Either person can decline or revoke. Wersely does not verify identity.</li>
     <li>Only upload wallpapers and files you have the rights to use. Your content
@@ -150,6 +164,13 @@ export function PrivacySection() {
       clears all of that (and your saved sign-in) without deleting your
       account; deleting your account clears it too, so your next visit is a
       brand-new setup.</li>
+    <li>Screenshot protection in chat is best-effort: the chat blanks when
+      the tab/window loses focus or printing starts, PrintScreen blanks it
+      and tries to clear the clipboard, selection/copy in the message list
+      is locked, and a faint watermark shows the viewer’s username and
+      date. But a browser cannot fully block screenshots, and the other
+      person could photograph their screen — captures outside Wersely
+      can’t be recalled.</li>
     <li>Never share secrets in chat: even “private” chats can be screenshot by the
       other person. Wersely cannot guarantee who another user really is or how
       they will behave with anything you share, on or off the platform — you

@@ -189,3 +189,43 @@ body {
   html { scroll-behavior: auto; }
   *, *::before, *::after { transition-duration: 0.01ms !important; animation-duration: 0.01ms !important; }
 }
+
+/* Chat screenshot shield (best-effort — a browser cannot guarantee a
+   blank OS screenshot, and nothing stops photographing the screen).
+   Message list only: no selection/copy/long-press callout; the message
+   input stays fully usable. */
+.chat-shield-list {
+  -webkit-user-select: none;
+  user-select: none;
+  -webkit-touch-callout: none;
+}
+.chat-shield-list img { -webkit-user-drag: none; }
+.chat-shield-blurred {
+  filter: blur(18px);
+  opacity: 0;
+  pointer-events: none;
+}
+/* Faint repeating viewer watermark over the message list, so any
+   capture that does happen is traceable to who was viewing. */
+.chat-watermark {
+  position: sticky;
+  top: 0;
+  height: 0;
+  z-index: 1;
+  pointer-events: none;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 3.5rem 4rem;
+  overflow: visible;
+  transform: rotate(-18deg);
+  transform-origin: top left;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  color: rgba(60, 50, 40, 0.07);
+  white-space: nowrap;
+}
+/* Printing blanks the chat entirely. */
+@media print {
+  .wersely-chat { display: none !important; }
+}

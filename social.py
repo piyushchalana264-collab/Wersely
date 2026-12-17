@@ -76,7 +76,7 @@ BURST_PER_MINUTE = int(os.getenv("SOCIAL_BURST_PER_MINUTE", "30"))
 SESSION_DAYS = int(os.getenv("SOCIAL_SESSION_DAYS", "30"))
 MUTE_DURATIONS = [3600, 86400, 7 * 86400]  # 1h, 24h, 7d (escalating)
 SEVERE_MUTE_SECONDS = int(os.getenv("SOCIAL_SEVERE_MUTE_DAYS", "30")) * 86400
-TERMS_VERSION = "2026-12-17.5"
+TERMS_VERSION = "2026-12-17.6"
 MESSAGE_TTL_SECONDS = 24 * 3600  # messages disappear after 24 hours
 MESSAGE_CLEANUP_SECONDS = int(
     os.getenv("SOCIAL_MESSAGE_CLEANUP_SECONDS", "3600"))
@@ -1742,7 +1742,11 @@ COMMUNITY_RULES = {
         "24 hours: each message is deleted from the live database 24 "
         "hours after it was sent, for both people (friends and accounts "
         "remain; report/moderation metadata is kept without the deleted "
-        "message text, and screenshots cannot be recalled). You can "
+        "message text, and screenshots cannot be recalled). Chat has a "
+        "best-effort screenshot shield (blanking on focus loss/print, "
+        "PrintScreen blanking, copy lock, viewer watermark), but a "
+        "browser cannot fully block screenshots and the other person "
+        "could photograph their screen. You can "
         "permanently delete your "
         "account and all its social data at any time from your profile "
         "(password + explicit confirmation); the username then becomes "
@@ -1822,6 +1826,19 @@ COMMUNITY_RULES = {
         "server before delivery for safety, so they are not end-to-end "
         "encrypted."
     ),
+    "screenshot_protection": (
+        "Chat screenshot protection is best-effort only. The chat blanks "
+        "when the tab or window loses focus or printing starts, "
+        "PrintScreen blanks it and attempts to clear the clipboard, "
+        "selection/copy/context-menu/long-press in the message list is "
+        "locked, printing blanks the chat, and a faint repeating "
+        "watermark shows the viewer's username and date so captures are "
+        "traceable. But a web page cannot guarantee a blank operating-"
+        "system screenshot: a browser cannot fully block screenshots, "
+        "and the other person could photograph their screen with "
+        "another device. Never share anything you could not bear being "
+        "kept; screenshots or copies outside Wersely cannot be recalled."
+    ),
     "socialising_responsibility": (
         "Wersely provides safety tools — friends-only chat after a request "
         "is accepted, server-side blocking of offensive/personal-data/"
@@ -1874,7 +1891,10 @@ COMMUNITY_RULES = {
         "from the live database 24 hours after it was sent, for both "
         "people. Friends and accounts remain, and report/moderation "
         "metadata is kept without the deleted message text. Screenshots "
-        "cannot be recalled.",
+        "cannot be recalled. Chat screenshot protection is best-effort "
+        "only (blanking on focus loss/print, PrintScreen blanking, copy "
+        "lock, viewer watermark): a browser cannot fully block "
+        "screenshots, and the other person could photograph their screen.",
         "Account deletion is permanent and cannot be undone: your profile, "
         "bio, DP, friends and requests, blocks, chat messages (sent and "
         "received), consent exchanges, reports involving your account and "
@@ -1917,6 +1937,12 @@ COMMUNITY_RULES = {
         "browser's local profile, stickers/rank, wallpaper and recent "
         "tools; it does not delete your account. Never share secrets in "
         "chat — even 'private' chats can be screenshot by the other person. "
+        "Screenshot protection is best-effort: chat blanks on focus "
+        "loss/print, PrintScreen blanks it and tries to clear the "
+        "clipboard, message selection/copy is locked, and a faint "
+        "watermark shows the viewer's username and date — but a browser "
+        "cannot fully block screenshots, and the other person could "
+        "photograph their screen. "
         "Wersely cannot guarantee who another user really is or how they "
         "will behave with anything you share, on or off the platform: "
         "you are responsible for your socialising decisions, so never "

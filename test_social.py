@@ -191,6 +191,18 @@ check("security headers present",
 check("community rules endpoint public",
       r.status_code == 200 and r.json()["terms_version"] == social.TERMS_VERSION
       and any("Phone numbers" in x for x in r.json()["not_allowed"]))
+_disc = r.json().get("socialising_responsibility", "")
+check("socialising responsibility disclaimer in rules API",
+      "cannot guarantee" in _disc and "identity, behaviour or safety" in _disc
+      and "responsible for your own actions" in _disc
+      and "off the platform" in _disc
+      and "Never share your phone number" in _disc
+      and "block and report" in _disc.lower())
+check("disclaimer also in summary/terms/exchange/privacy",
+      "cannot guarantee" in r.json()["summary"]
+      and any("cannot guarantee" in t for t in r.json()["terms"])
+      and "cannot guarantee" in r.json()["exchange_socials"]
+      and "cannot guarantee" in r.json()["privacy"])
 
 # unit checks: phone formats across regions + personal data (blocked)
 for text in [
@@ -805,6 +817,110 @@ check("rules explain gif-only + copyright",
       any("attachment" in x.lower() for x in r.json()["not_allowed"])
       and "original" in r.json()["copyright"].lower()
       and "dmca" in r.json()["copyright"].lower())
+
+
+# --- 24-hour disappearing messages ---
+import sqlite3 as _sqlite3
+ttl_a, TA = register_profile("ttl_alice", open_to_friends=True)
+ttl_b, TB = register_profile("ttl_bob", open_to_friends=True)
+ttl_c, TC = register_profile("ttl_carol", open_to_friends=True)
+ttl_d, TD = register_profile("ttl_dave", open_to_friends=True)
+for sender, headers, target in (
+        (ttl_a, TA, "ttl_bob"), (ttl_c, TC, "ttl_dave")):
+    client.post("/api/social/friends/request", headers=headers,
+                json={"username": target})
+for headers, name in ((TB, "ttl_alice"), (TD, "ttl_carol")):
+    r = client.get("/api/social/friends", headers=headers)
+    fid = [u for u in r.json()["incoming"]
+           if u["username"] == name][0]["friendship_id"]
+    client.post(f"/api/social/friends/{fid}/accept", headers=headers)
+
+r = client.post(f"/api/social/chat/{ttl_b['id']}", headers=TA,
+                json={"body": "old message to expire"})
+old_msg_id = r.json()["message"]["id"]
+check("message carries 24h expiry",
+      abs(r.json()["message"]["expires_at"]
+          - r.json()["message"]["created_at"] - 24 * 3600) < 1)
+r = client.post(f"/api/social/chat/{ttl_b['id']}", headers=TA,
+                json={"gif_id": "celebrate-confetti"})
+old_gif_id = r.json()["message"]["id"]
+r = client.post(f"/api/social/chat/{ttl_b['id']}", headers=TA,
+                json={"body": "fresh message stays"})
+fresh_msg_id = r.json()["message"]["id"]
+r = client.post(f"/api/social/chat/{ttl_d['id']}", headers=TC,
+                json={"body": "preview will clear"})
+preview_msg_id = r.json()["message"]["id"]
+r = client.post("/api/social/report", headers=TB, json={
+    "user_id": ttl_a["id"], "message_id": old_msg_id,
+    "reason": "expiry report metadata"})
+check("report on live message saved", r.status_code == 200)
+r = client.get("/api/social/conversations", headers=TD)
+check("conversation preview shows message before expiry",
+      [u for u in r.json()["conversations"]
+       if u["username"] == "ttl_carol"][0]["last_message"]
+      == "preview will clear")
+
+_now = social.time.time()
+_conn = _sqlite3.connect(os.environ["WERSELY_DB_PATH"])
+_conn.execute("UPDATE messages SET created_at = ? WHERE id IN (?,?,?)",
+              (_now - 25 * 3600, old_msg_id, old_gif_id, preview_msg_id))
+_conn.execute("UPDATE messages SET created_at = ? WHERE id = ?",
+              (_now - 23 * 3600, fresh_msg_id))
+_conn.commit(); _conn.close()
+
+r = client.get(f"/api/social/chat/{ttl_a['id']}", headers=TB)
+check("expired text+gif not listed, younger message remains",
+      [m["body"] for m in r.json()["messages"]] == ["fresh message stays"]
+      and r.json()["message_ttl_hours"] == 24, r.text[:200])
+r = client.get(f"/api/social/chat/{ttl_c['id']}", headers=TD)
+check("chat empty after only message expires",
+      r.json()["messages"] == [])
+_conn = _sqlite3.connect(os.environ["WERSELY_DB_PATH"])
+_conn.row_factory = _sqlite3.Row
+_remaining = {row[0] for row in _conn.execute(
+    "SELECT id FROM messages WHERE id IN (?,?,?,?)",
+    (old_msg_id, old_gif_id, preview_msg_id, fresh_msg_id))}
+check("expired messages purged from DB, fresh kept",
+      _remaining == {fresh_msg_id}, str(_remaining))
+_rep = _conn.execute(
+    "SELECT reporter_id, reported_id, message_id, reason FROM reports "
+    "WHERE reason = 'expiry report metadata'").fetchone()
+check("report metadata survives purge without message text/id",
+      _rep is not None and _rep["reporter_id"] == ttl_b["id"]
+      and _rep["reported_id"] == ttl_a["id"]
+      and _rep["message_id"] is None)
+_conn.close()
+r = client.get("/api/social/conversations", headers=TD)
+_entry = [u for u in r.json()["conversations"]
+          if u["username"] == "ttl_carol"][0]
+check("conversation preview clears after expiry",
+      _entry["last_message"] is None and _entry["last_at"] is None)
+r = client.get("/api/social/conversations", headers=TB)
+check("conversation preview keeps younger message",
+      [u for u in r.json()["conversations"]
+       if u["username"] == "ttl_alice"][0]["last_message"]
+      == "fresh message stays")
+r = client.get("/api/social/rules")
+check("rules/terms/privacy state messages disappear after 24 hours",
+      "Messages disappear after 24 hours" in r.json()["summary"]
+      and "Messages disappear after 24 hours"
+      in r.json()["message_retention"]
+      and "Messages disappear after 24 hours" in r.json()["privacy"]
+      and any("Messages disappear after 24 hours" in t
+              for t in r.json()["terms"])
+      and "not end-to-end" in r.json()["message_retention"])
+_sp = r.json().get("screenshot_protection", "")
+check("rules state screenshot protection is best-effort, not guaranteed",
+      "best-effort" in _sp
+      and "cannot guarantee a blank" in _sp
+      and "cannot fully block screenshots" in _sp
+      and "photograph their screen" in _sp
+      and "watermark" in _sp and "PrintScreen" in _sp)
+check("summary/terms/privacy carry screenshot-shield honesty",
+      "best-effort screenshot shield" in r.json()["summary"]
+      and any("best-effort" in t and "photograph their screen" in t
+              for t in r.json()["terms"])
+      and "Screenshot protection is best-effort" in r.json()["privacy"])
 
 
 print(f"\n{len(PASS)} passed, {len(FAIL)} failed")
