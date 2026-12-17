@@ -488,8 +488,11 @@ appropriate. This reduces risk; it is not a legal guarantee of zero risk.
 
 ## Premium / Ultra (Razorpay)
 
-- Tiers: Premium ₹149/mo, Ultra ₹399/mo (env `PREMIUM_PRICE_INR` /
-  `ULTRA_PRICE_INR`, `PREMIUM_DAYS=30`). One-time monthly purchase, no
+- Homepage + Pricing show a Free/Premium/Ultra comparison. Tiers:
+  Premium ₹149/30 days, Ultra ₹399/30 days (env `PREMIUM_PRICE_INR` /
+  `ULTRA_PRICE_INR`, `PREMIUM_DAYS=30`). A free Wersely login is required
+  first — create a username, sign in, then choose a plan so it attaches
+  to that account; guests cannot buy. One-time monthly purchase, no
   auto-debit mandate; cancel = stop renewal, access to expiry.
 - Owner setup: set `RAZORPAY_KEY_ID`, `RAZORPAY_KEY_SECRET`,
   `RAZORPAY_WEBHOOK_SECRET` in host env only (never commit). Start with
@@ -501,8 +504,12 @@ appropriate. This reduces risk; it is not a legal guarantee of zero risk.
   `payment.captured`, `payment.failed`, `refund.created`; secret must
   match `RAZORPAY_WEBHOOK_SECRET`. Signatures verified (checkout +
   webhook HMAC-SHA256); duplicate webhook events ignored.
-- Without keys, checkout returns an honest 503 and Pricing says
-  payments are not configured — no fake checkout.
+- Without keys, checkout is **coming soon / not yet live**: Home and
+  Pricing say so, plan CTAs send guests to create a free login first,
+  signed-in checkout buttons stay disabled, and the order endpoint
+  returns an honest 503 — no fake checkout and no payment taken.
+  Test keys show test mode (no real money); only live keys make
+  `checkout_live` true in `/api/social/billing/plans`.
 - Benefits: verified badge, premium/golden animated DP frame, 2x
   activity coins, bigger group (100 members/40 owned) and team (10)
   limits. Receipts/invoice records on the Pricing page.

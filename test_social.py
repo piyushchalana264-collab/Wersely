@@ -1479,7 +1479,7 @@ check("rules explain new features honestly",
       and "no cash" in rules["gamification"]
       and "original" in rules["listen_together"]
       and "24 hours" in rules["reactions"])
-check("terms version bumped", rules["terms_version"] == "2026-12-18.4")
+check("terms version bumped", rules["terms_version"] == "2026-12-18.5")
 
 
 
@@ -1642,6 +1642,9 @@ import hmac as _hm
 import json as _js
 
 pay_user, P = register("pay_priya")
+r = client.post("/api/social/billing/order", json={"tier": "premium"})
+check("billing: guest cannot buy, login required",
+      r.status_code in (401, 403), r.text[:200])
 # 503 when keys absent
 for k in ("RAZORPAY_KEY_ID", "RAZORPAY_KEY_SECRET",
           "RAZORPAY_WEBHOOK_SECRET"):
@@ -1652,6 +1655,10 @@ check("billing: 503 graceful when keys absent", r.status_code == 503)
 r = client.get("/api/social/billing/plans")
 check("billing: plans honest unconfigured",
       r.json()["configured"] is False
+      and r.json()["checkout_status"] == "coming_soon"
+      and r.json()["checkout_live"] is False
+      and r.json()["login_required"] is True
+      and r.json()["free_plan"]["price_inr"] == 0
       and r.json()["plans"][0]["price_inr"] == 149
       and r.json()["plans"][1]["price_inr"] == 399)
 # configure test keys + mock Razorpay order creation
@@ -1669,7 +1676,18 @@ def _mock_order(cfg, amount, receipt, notes):
 
 social._create_razorpay_order = _mock_order
 r = client.get("/api/social/billing/plans")
-check("billing: test mode detected", r.json()["test_mode"] is True)
+check("billing: test mode detected, real checkout not live",
+      r.json()["test_mode"] is True
+      and r.json()["checkout_status"] == "test_mode"
+      and r.json()["checkout_live"] is False
+      and r.json()["login_required"] is True)
+os.environ["RAZORPAY_KEY_ID"] = "rzp_live_dummy"
+r = client.get("/api/social/billing/plans")
+check("billing: live keys make checkout live",
+      r.json()["checkout_status"] == "live"
+      and r.json()["checkout_live"] is True
+      and r.json()["test_mode"] is False)
+os.environ["RAZORPAY_KEY_ID"] = "rzp_test_dummy"
 r = client.post("/api/social/billing/order", headers=P,
                 json={"tier": "premium"})
 check("billing: order created 14900 paise",
@@ -1758,7 +1776,10 @@ check("billing: refund removes ultra",
 rules = client.get("/api/social/rules").json()
 check("billing: rules premium/refund copy",
       "Razorpay" in rules["premium"]
-      and "no auto-debit" in rules["premium"])
+      and "no auto-debit" in rules["premium"]
+      and "free Wersely login is required" in rules["premium"]
+      and "Checkout is not live until Razorpay keys" in rules["premium"]
+      and "cannot be bought as a" in rules["premium"])
 
 print(f"\n{len(PASS)} passed, {len(FAIL)} failed")
 if FAIL:

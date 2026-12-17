@@ -82,7 +82,7 @@ BURST_PER_MINUTE = int(os.getenv("SOCIAL_BURST_PER_MINUTE", "30"))
 SESSION_DAYS = int(os.getenv("SOCIAL_SESSION_DAYS", "30"))
 MUTE_DURATIONS = [3600, 86400, 7 * 86400]  # 1h, 24h, 7d (escalating)
 SEVERE_MUTE_SECONDS = int(os.getenv("SOCIAL_SEVERE_MUTE_DAYS", "30")) * 86400
-TERMS_VERSION = "2026-12-18.4"
+TERMS_VERSION = "2026-12-18.5"
 MESSAGE_TTL_SECONDS = 24 * 3600  # messages disappear after 24 hours
 MESSAGE_CLEANUP_SECONDS = int(
     os.getenv("SOCIAL_MESSAGE_CLEANUP_SECONDS", "3600"))
@@ -2312,7 +2312,9 @@ def _check_addable_friend(conn, me_id: int, other_id: int) -> None:
 class GroupIn(BaseModel):
     name: str = Field(max_length=80)
     emoji: str = Field(default="👥", max_length=8)
-    member_ids: list[int] = Field(default_factory=list, max_length=49)
+    # Paid owners may create groups of up to 100 members (99 invitees);
+    # create_group enforces the free/paid cap for the actual owner.
+    member_ids: list[int] = Field(default_factory=list, max_length=99)
 
 
 @router.post("/groups")
@@ -2412,9 +2414,17 @@ def add_group_member(group_id: int, body: GroupAddIn,
         count = conn.execute(
             "SELECT COUNT(*) c FROM group_members WHERE group_id = ?",
             (group_id,)).fetchone()["c"]
-        if count >= GROUP_MAX_MEMBERS:
+        # The member cap follows the group owner's plan, matching the
+        # advertised paid benefit (100) vs free cap (50).
+        owner = conn.execute(
+            "SELECT u.* FROM group_chats g JOIN users u"
+            " ON u.id = g.owner_id WHERE g.id = ?",
+            (group_id,)).fetchone()
+        max_members = (100 if owner and _premium_tier_of(owner)
+                       else GROUP_MAX_MEMBERS)
+        if count >= max_members:
             raise HTTPException(400, "This group is full "
-                                     f"({GROUP_MAX_MEMBERS} members).")
+                                     f"({max_members} members).")
         _check_addable_friend(conn, user["id"], body.user_id)
         now = time.time()
         conn.execute(
@@ -5052,6 +5062,20 @@ def _billing_ready(cfg: dict) -> bool:
     return bool(cfg["key_id"] and cfg["key_secret"])
 
 
+def _checkout_status(cfg: dict) -> str:
+    """Honest checkout state for Home/Pricing.
+
+    Paid plans always require a free Wersely login. Checkout is only
+    live with Razorpay live keys; missing keys = coming soon, test
+    keys = test mode (no real money).
+    """
+    if not _billing_ready(cfg):
+        return "coming_soon"
+    if cfg["key_id"].startswith("rzp_test_"):
+        return "test_mode"
+    return "live"
+
+
 def _require_billing() -> dict:
     cfg = _billing_config()
     if not _billing_ready(cfg):
@@ -5147,6 +5171,9 @@ def _billing_view(conn, user) -> dict:
     return {
         "configured": _billing_ready(cfg),
         "test_mode": cfg["key_id"].startswith("rzp_test_"),
+        "checkout_status": _checkout_status(cfg),
+        "checkout_live": _checkout_status(cfg) == "live",
+        "login_required": True,
         "tier": tier,
         "verified": tier is not None,
         "premium_until": (_col(user, "premium_until")
@@ -5157,21 +5184,28 @@ def _billing_view(conn, user) -> dict:
             {"tier": "premium", "name": "Premium",
              "price_inr": cfg["premium_inr"], "days": cfg["days"],
              "features": [
-                 "Verified badge ✓ on your profile",
+                 "Everything in Free",
+                 "Verified Premium badge ✓",
                  "Premium animated DP frame",
                  "2× Wersely coins on activity",
-                 "Bigger limits (groups/teams you own)"]},
+                 "40 groups owned · 100 members · 10 teams"]},
             {"tier": "ultra", "name": "Ultra",
              "price_inr": cfg["ultra_inr"], "days": cfg["days"],
              "features": [
                  "Everything in Premium",
-                 "Ultra verified badge + golden DP frame",
+                 "Ultra gold verified badge ✓",
+                 "Golden animated DP frame",
                  "2× Wersely coins on activity",
-                 "Highest group/team limits"]},
+                 "40 groups owned · 100 members · 10 teams"]},
         ],
-        "note": ("Payments by Razorpay (UPI, cards, netbanking, "
-                 "wallets). One-time monthly purchase — no auto-debit. "
-                 + ("Test mode: use Razorpay test UPI/cards, no real "
+        "note": ("A free Wersely login is required first; the plan "
+                 "attaches to your username. Payments by Razorpay "
+                 "(UPI, cards, netbanking, wallets) when checkout is "
+                 "live. One-time monthly purchase — no auto-debit. "
+                 + ("Checkout is coming soon and not live yet: "
+                    "Razorpay keys are not configured, so no payment "
+                    "can be taken." if not _billing_ready(cfg) else
+                    "Test mode: use Razorpay test UPI/cards, no real "
                     "money moves." if cfg["key_id"].startswith(
                         "rzp_test_") else "")),
     }
@@ -5184,6 +5218,11 @@ def billing_plans(authorization: str | None = Header(default=None)):
         "ok": True,
         "configured": _billing_ready(cfg),
         "test_mode": cfg["key_id"].startswith("rzp_test_"),
+        "checkout_status": _checkout_status(cfg),
+        "checkout_live": _checkout_status(cfg) == "live",
+        "login_required": True,
+        "free_plan": {"tier": "free", "name": "Free", "price_inr": 0,
+                      "login_required": False},
         "plans": [
             {"tier": "premium", "name": "Premium",
              "price_inr": cfg["premium_inr"], "days": cfg["days"]},
@@ -5616,13 +5655,21 @@ COMMUNITY_RULES = {
         "are not live; voice calls are live and audio-only."
     ),
     "premium": (
-        "Premium (₹149/month) and Ultra (₹399/month) are optional paid "
-        "plans via Razorpay (UPI/cards/netbanking/wallets), configurable "
-        "by the owner. One-time monthly purchase for 30 days — no "
-        "auto-debit mandate; cancelling stops renewal and access "
-        "continues to expiry. Benefits: verified badge, premium "
-        "animated DP frame, 2x activity coins, bigger group/team "
-        "limits. Core PDF tools and Friends & Chat stay free. Refunds: "
+        "Premium (₹149 for 30 days) and Ultra (₹399 for 30 days) are "
+        "optional paid plans. A free Wersely login is required first: "
+        "create your username, sign in, then choose a plan so it "
+        "attaches to your account; paid plans cannot be bought as a "
+        "guest. Checkout is not live until Razorpay keys are "
+        "configured by the owner — Home and Pricing show coming soon, "
+        "test mode, or live status honestly, and no payment is taken "
+        "while checkout is not live. When live, payment is via "
+        "Razorpay (UPI/cards/netbanking/wallets). One-time monthly "
+        "purchase for 30 days — no auto-debit mandate; cancelling "
+        "stops renewal and access continues to expiry. Benefits: "
+        "verified badge (gold for Ultra), premium/golden animated DP "
+        "frame, 2x activity coins, and bigger group/team limits "
+        "(40 groups owned, 100 group members, 10 teams). Core PDF "
+        "tools and Friends & Chat stay free. Refunds: "
         "duplicate/failed-but-debited payments are auto-refunded by "
         "Razorpay/bank; for a paid plan that did not activate, contact "
         "support with the payment id for refund or activation. "

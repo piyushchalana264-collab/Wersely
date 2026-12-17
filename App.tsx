@@ -376,6 +376,7 @@ const FAQS = [
   ['Do I need an account?', 'No. Every core tool works without registration. Upload, process, download — done.'],
   ['What happens to my files?', 'Files are processed in a private temporary folder and deleted automatically. Download links work once and expire within minutes. Your documents are never used for training and never kept as an archive.'],
   ['Is the free plan really free?', 'Yes — merging, splitting, organizing, basic compression and image conversion are free, with no forced watermark on your output.'],
+  ['Do Premium and Ultra require a login?', 'Yes. Create your free Wersely username first, then sign in before checkout so Premium (₹149 for 30 days) or Ultra (₹399 for 30 days) attaches to your account. PDF tools do not need an account. Checkout is not live until Razorpay keys are configured on the server — Home and Pricing show the current status, and no payment is taken while it says coming soon or test mode.'],
   ['How accurate is PDF to Word?', 'It is an honest text-based extraction: words and page breaks are preserved, but exact layout and styling are not. We label it that way instead of pretending otherwise.'],
   ['Are Friends & Chat live?', 'Yes — Friends & Chat is live now in this deployed edition, not coming soon. Create a free Social profile, send or accept friend requests, chat with unlimited messages that disappear after 24 hours, make audio-only voice calls to accepted friends (live now, peer-to-peer, never recorded by Wersely), and use live group chat with accepted friends (reactions, popups, unread counts, 24-hour disappearing messages). Video calls are coming soon — concept preview only, not live yet. Message popups can alert you on any page, with optional sound, browser notifications, and a hide-preview privacy toggle. Chat also has a full emoji picker, and your earned character DP gently animates (toggle in settings).'],
   ['Is Wersely Social safe?', 'Creating a free Social profile is optional (username + password, no email; add a bio and stay open to add friends only if you want). Chat is friends-only after a request is accepted, with unlimited messages, and messages disappear after 24 hours (deleted 24 hours after sending, for both people; screenshots cannot be recalled). Chat has a best-effort screenshot shield (blanks on focus loss/print, PrintScreen blanking, copy lock, viewer watermark), but a browser can’t fully block screenshots and the other person could photograph their screen. Offensive content, phone numbers (any region), emails, bank/OTP/ID details and illegal activity are blocked on the server before delivery, with strikes and mutes for repeat violations. Social handles can be exchanged only when both people consent. Automated filtering is not perfect, so block and report are always available. Wersely provides these safety tools but cannot guarantee any user’s identity, behaviour or safety, on or off Wersely — you are responsible for your own actions and decisions when socialising: who you accept, what you share, and any off-platform contact. Never share phone, password, OTP, money or address; block and report if anything feels wrong.'],
@@ -429,6 +430,340 @@ function FaqSection() {
           );
         })}
       </div>
+    </section>
+  );
+}
+
+type BillingPlan = { tier: string; name: string; price_inr: number; days: number };
+type BillingState = {
+  plans: BillingPlan[];
+  configured: boolean;
+  testMode: boolean;
+  checkoutLive: boolean;
+  status: string;
+  myTier: string | null;
+  until: number | null;
+  loading: boolean;
+  loadError: boolean;
+  reload: () => void;
+};
+
+const DEFAULT_BILLING_PLANS: BillingPlan[] = [
+  { tier: 'premium', name: 'Premium', price_inr: 149, days: 30 },
+  { tier: 'ultra', name: 'Ultra', price_inr: 399, days: 30 },
+];
+
+/** One source of truth for Home + Pricing plan prices and checkout status.
+ *  Checkout is only "live" when the server reports Razorpay live keys are
+ *  configured; test keys and missing keys are labelled honestly. */
+function useBillingPlans(): BillingState {
+  const [plans, setPlans] = useState<BillingPlan[]>(DEFAULT_BILLING_PLANS);
+  const [configured, setConfigured] = useState(false);
+  const [testMode, setTestMode] = useState(false);
+  const [checkoutLive, setCheckoutLive] = useState(false);
+  const [status, setStatus] = useState('checking');
+  const [myTier, setMyTier] = useState<string | null>(null);
+  const [until, setUntil] = useState<number | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState(false);
+
+  const reload = () => {
+    const token = localStorage.getItem('wersely-social-token');
+    setLoading(true);
+    fetch('/api/social/billing/plans', {
+      headers: token ? { Authorization: `Bearer ${token}` } : {},
+    }).then(async (r) => {
+      if (!r.ok) throw new Error('billing status unavailable');
+      return r.json();
+    }).then((d) => {
+      if (Array.isArray(d.plans) && d.plans.length) setPlans(d.plans);
+      const isConfigured = Boolean(d.configured);
+      const isTestMode = Boolean(d.test_mode);
+      setConfigured(isConfigured);
+      setTestMode(isTestMode);
+      // Older servers may not send checkout_live; derive it the same way.
+      setCheckoutLive(
+        typeof d.checkout_live === 'boolean'
+          ? d.checkout_live
+          : isConfigured && !isTestMode,
+      );
+      setStatus(typeof d.checkout_status === 'string'
+        ? d.checkout_status
+        : !isConfigured ? 'coming_soon' : isTestMode ? 'test_mode' : 'live');
+      if (d.me) {
+        setMyTier(d.me.tier || null);
+        setUntil(d.me.premium_until || null);
+      } else {
+        setMyTier(null);
+        setUntil(null);
+      }
+      setLoadError(false);
+    }).catch(() => {
+      setConfigured(false);
+      setTestMode(false);
+      setCheckoutLive(false);
+      setStatus('unavailable');
+      setLoadError(true);
+    }).finally(() => setLoading(false));
+  };
+  useEffect(reload, []);
+
+  return {
+    plans, configured, testMode, checkoutLive, status, myTier, until,
+    loading, loadError, reload,
+  };
+}
+
+function billingPrice(billing: BillingState, tier: 'premium' | 'ultra') {
+  return billing.plans.find((p) => p.tier === tier)?.price_inr
+    ?? (tier === 'ultra' ? 399 : 149);
+}
+
+function billingDays(billing: BillingState) {
+  return billing.plans[0]?.days ?? 30;
+}
+
+function checkoutStatusCopy(billing: BillingState) {
+  if (billing.loading) {
+    return {
+      badge: 'Checking status',
+      title: 'Checking whether checkout is live…',
+      body: 'Paid plans need a free Wersely login first. No payment is taken from this section.',
+      tone: 'border-ink/10 bg-white text-ink/65',
+      badgeTone: 'bg-ink/10 text-ink/60',
+    };
+  }
+  if (billing.loadError || billing.status === 'unavailable') {
+    return {
+      badge: 'Not yet live',
+      title: 'Checkout status unavailable — payments are not live here',
+      body: 'We could not confirm Razorpay setup, so Wersely is not taking payment from this page. Create your free login now; your plan will attach to that username when checkout opens.',
+      tone: 'border-amber-300/60 bg-amber-50 text-amber-900',
+      badgeTone: 'bg-amber-500 text-white',
+    };
+  }
+  if (!billing.configured) {
+    return {
+      badge: 'Coming soon · Not yet live',
+      title: 'Paid checkout is coming soon — it is not live yet',
+      body: 'Razorpay keys are not configured on this server, so no payment can be taken and there is no fake checkout. Create your free Wersely login first; Premium or Ultra will attach to that username when checkout opens.',
+      tone: 'border-amber-300/60 bg-amber-50 text-amber-900',
+      badgeTone: 'bg-amber-500 text-white',
+    };
+  }
+  if (billing.testMode || !billing.checkoutLive) {
+    return {
+      badge: 'Test mode · Real payments not live',
+      title: 'Razorpay test mode — real payments are not live yet',
+      body: 'Only Razorpay test UPI/cards work right now and no real money moves. A free Wersely login is still required first, and the plan attaches to your username.',
+      tone: 'border-gold/40 bg-gold/10 text-ink/70',
+      badgeTone: 'bg-gold text-ink',
+    };
+  }
+  return {
+    badge: 'Checkout live',
+    title: 'Checkout is live for signed-in Wersely accounts',
+    body: 'Create or sign in to your free Wersely account first. Your paid plan attaches to that username and is paid via Razorpay (UPI, cards, netbanking or wallets).',
+    tone: 'border-emerald-500/30 bg-emerald-500/10 text-ink/70',
+    badgeTone: 'bg-emerald-600 text-white',
+  };
+}
+
+function CheckoutStatusBanner({ billing }: { billing: BillingState }) {
+  const copy = checkoutStatusCopy(billing);
+  return (
+    <div className={`rounded-2xl border p-4 shadow-card ${copy.tone}`} role="status">
+      <div className="flex flex-wrap items-center gap-2.5">
+        <span className={`rounded-full px-2.5 py-1 text-[10px] font-bold uppercase tracking-wider ${copy.badgeTone}`}>
+          {copy.badge}
+        </span>
+        <p className="font-semibold tracking-tight text-ink">{copy.title}</p>
+      </div>
+      <p className="mt-2 text-sm leading-relaxed">{copy.body}</p>
+    </div>
+  );
+}
+
+function PaidLoginSteps({ signedIn, checkoutLive }: { signedIn: boolean; checkoutLive: boolean }) {
+  const steps = [
+    ['1', 'Create your free login', 'Choose a permanent Wersely username and password on the Friends page. PDF tools stay free without an account.'],
+    ['2', 'Sign in with that username', 'Paid plans cannot be bought as a guest — the plan, badge, coins and limits attach to your account.'],
+    ['3', checkoutLive ? 'Choose Premium or Ultra' : 'Choose your plan when checkout opens',
+      checkoutLive
+        ? 'Pay once via Razorpay for 30 days. No auto-debit; renew only when you choose.'
+        : 'Until Razorpay is configured, checkout stays closed and no payment is taken.'],
+  ];
+  return (
+    <div className="rounded-2xl border border-ink/5 bg-white p-4 shadow-card sm:p-5">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <h3 className="font-display text-xl font-semibold tracking-tight">Login first, then paid</h3>
+        <span className={`rounded-full px-2.5 py-1 text-[11px] font-bold ${signedIn ? 'bg-emerald-100 text-emerald-700' : 'bg-accent-soft text-accent'}`}>
+          {signedIn ? '✓ Signed in on this device' : 'Free login required for paid plans'}
+        </span>
+      </div>
+      <ol className="mt-4 grid gap-3 md:grid-cols-3">
+        {steps.map(([n, title, body]) => (
+          <li key={n} className="rounded-xl bg-paper p-3.5">
+            <span className="grid h-7 w-7 place-items-center rounded-full bg-ink text-xs font-bold text-paper">{n}</span>
+            <p className="mt-2.5 text-sm font-semibold">{title}</p>
+            <p className="mt-1 text-[13px] leading-snug text-ink/55">{body}</p>
+          </li>
+        ))}
+      </ol>
+      {!signedIn && (
+        <a href="#/friends" className="mt-4 inline-flex min-h-[44px] items-center gap-2 rounded-full bg-ink px-5 py-2.5 text-sm font-semibold text-paper transition hover:bg-accent active:scale-95">
+          Create free Wersely login <ArrowRight className="h-4 w-4" />
+        </a>
+      )}
+    </div>
+  );
+}
+
+function PlanComparisonTable({ billing }: { billing: BillingState }) {
+  const premium = billingPrice(billing, 'premium');
+  const ultra = billingPrice(billing, 'ultra');
+  const days = billingDays(billing);
+  const rows: [string, string, string, string][] = [
+    ['Price', '₹0 forever', `₹${premium} / ${days} days`, `₹${ultra} / ${days} days`],
+    ['Account for PDF tools', 'Not needed', 'Not needed', 'Not needed'],
+    ['Wersely login for the plan', 'Optional free Social profile', 'Required — free login first', 'Required — free login first'],
+    ['Core PDF tools', '✓ Included', '✓ Included', '✓ Included'],
+    ['Friends, chat, group chat & voice calls', '✓ Included with free profile', '✓ Included', '✓ Included'],
+    ['Safety: blocking, reporting & moderation', '✓ Always free', '✓ Always free', '✓ Always free'],
+    ['Verified badge', '—', '✓ Premium badge', '✓ Ultra gold badge'],
+    ['Animated DP frame', 'Standard frame', 'Premium frame', 'Golden Ultra frame'],
+    ['Activity coins', '1×', '2×', '2×'],
+    ['Groups you own', 'Up to 20', 'Up to 40', 'Up to 40'],
+    ['Members in your groups', 'Up to 50', 'Up to 100', 'Up to 100'],
+    ['Teams you own', 'Up to 5', 'Up to 10', 'Up to 10'],
+    ['Payment & renewal', 'No payment', 'One-time Razorpay payment · no auto-debit', 'One-time Razorpay payment · no auto-debit'],
+    ['Receipts on Pricing page', '—', '✓ Included', '✓ Included'],
+  ];
+  const cell = (value: string) => value === '—'
+    ? <span className="text-ink/30" aria-label="Not included">—</span>
+    : value;
+  return (
+    <div className="overflow-hidden rounded-2xl border border-ink/5 bg-white shadow-card">
+      <div className="overflow-x-auto">
+        <table className="w-full min-w-[680px] border-collapse text-left text-sm">
+          <caption className="px-4 pt-4 text-left font-display text-xl font-semibold tracking-tight sm:px-5">
+            Compare Free, Premium and Ultra
+          </caption>
+          <thead>
+            <tr className="border-b border-ink/10 text-ink/55">
+              <th scope="col" className="px-4 py-3 font-semibold sm:px-5">Feature</th>
+              <th scope="col" className="px-4 py-3 font-semibold">Free</th>
+              <th scope="col" className="bg-accent-soft/50 px-4 py-3 font-semibold text-ink">Premium ⭐</th>
+              <th scope="col" className="px-4 py-3 font-semibold text-ink">Ultra 👑</th>
+            </tr>
+          </thead>
+          <tbody className="divide-y divide-ink/5">
+            {rows.map(([feature, free, premiumValue, ultraValue]) => (
+              <tr key={feature}>
+                <th scope="row" className="px-4 py-3 font-medium text-ink/75 sm:px-5">{feature}</th>
+                <td className="px-4 py-3 text-ink/60">{cell(free)}</td>
+                <td className="bg-accent-soft/30 px-4 py-3 font-medium text-ink/75">{cell(premiumValue)}</td>
+                <td className="px-4 py-3 text-ink/65">{cell(ultraValue)}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+      <p className="border-t border-ink/5 px-4 py-3 text-[13px] leading-relaxed text-ink/50 sm:px-5">
+        Ultra’s difference is the gold badge and golden animated DP frame; Premium and Ultra
+        currently share the same coin multiplier and group/team limits. Safety features are
+        never paywalled.
+      </p>
+    </div>
+  );
+}
+
+function HomePaidPlansSection() {
+  const billing = useBillingPlans();
+  const signedIn = Boolean(localStorage.getItem('wersely-social-token'));
+  const status = checkoutStatusCopy(billing);
+  const premium = billingPrice(billing, 'premium');
+  const ultra = billingPrice(billing, 'ultra');
+  const days = billingDays(billing);
+  const paidCta = (tier: 'premium' | 'ultra') => {
+    if (!signedIn) return { href: '#/friends', label: 'Create free login first' };
+    if (billing.loading) return { href: '#/pricing', label: 'Checking checkout…' };
+    if (!billing.checkoutLive) return { href: '#/pricing', label: 'See checkout status' };
+    return { href: '#/pricing', label: `Choose ${tier === 'ultra' ? 'Ultra' : 'Premium'}` };
+  };
+  const cards = [
+    {
+      name: 'Free', emoji: '🌱', price: '₹0', period: 'forever',
+      blurb: 'Everything essential, with no forced watermark.',
+      features: ['All core PDF tools', 'Friends, chat, group chat & voice calls', 'Characters, coins & daily puzzle', 'No account needed for tools'],
+      href: '#/tools', cta: 'Start free', highlight: false, badge: 'Free',
+    },
+    {
+      name: 'Premium', emoji: '⭐', price: `₹${premium}`, period: `${days} days`,
+      blurb: 'Status, comfort and bigger social limits.',
+      features: ['Verified Premium badge', 'Premium animated DP frame', '2× activity coins', 'Groups up to 100 members · 10 teams'],
+      ...paidCta('premium'), highlight: true, badge: status.badge,
+    },
+    {
+      name: 'Ultra', emoji: '👑', price: `₹${ultra}`, period: `${days} days`,
+      blurb: 'The golden treatment for Wersely regulars.',
+      features: ['Everything in Premium', 'Ultra gold verified badge', 'Golden animated DP frame', 'Same 2× coins & bigger limits'],
+      ...paidCta('ultra'), highlight: false, badge: status.badge,
+    },
+  ];
+  return (
+    <section id="paid-plans" className="mx-auto max-w-6xl scroll-mt-20 px-4 py-6 sm:px-5">
+      <div className="flex flex-wrap items-end justify-between gap-3">
+        <SectionHeading index="03" title="Paid plans"
+          sub="Free stays genuinely useful. Premium and Ultra are optional — and they require a free Wersely login so the plan attaches to your username." />
+        <a href="#/pricing" className="inline-flex min-h-[44px] items-center gap-1.5 text-sm font-semibold text-accent hover:underline">
+          Full pricing &amp; refunds <ArrowRight className="h-4 w-4" />
+        </a>
+      </div>
+
+      <div className="mt-5">
+        <CheckoutStatusBanner billing={billing} />
+      </div>
+
+      <div className="mt-4 grid gap-3 md:grid-cols-3">
+        {cards.map((card) => (
+          <article key={card.name}
+            className={`relative rounded-2xl border p-5 shadow-card ${card.highlight ? 'border-accent/40 bg-accent-soft/40' : 'border-ink/5 bg-white'}`}>
+            <span className={`absolute right-4 top-4 max-w-[150px] rounded-full px-2.5 py-1 text-center text-[10px] font-bold uppercase leading-tight tracking-wide ${card.name === 'Free' ? 'bg-emerald-100 text-emerald-700' : status.badgeTone}`}>
+              {card.badge}
+            </span>
+            <p className="pr-28 font-semibold">{card.name} <span className="emoji-float inline-block" aria-hidden>{card.emoji}</span></p>
+            <p className="mt-1 min-h-[40px] text-sm leading-snug text-ink/55">{card.blurb}</p>
+            <p className="mt-2 font-display text-3xl font-semibold">
+              {card.price}<span className="text-base font-normal text-ink/45"> / {card.period}</span>
+            </p>
+            {card.name !== 'Free' && (
+              <p className="mt-1 text-xs font-semibold text-accent">Free Wersely login required</p>
+            )}
+            <ul className="mt-5 space-y-2.5 text-sm text-ink/65">
+              {card.features.map((f) => (
+                <li key={f} className="flex gap-2">
+                  <Check className="mt-0.5 h-4 w-4 shrink-0 text-accent" />{f}
+                </li>
+              ))}
+            </ul>
+            <a href={card.href}
+              className={`mt-7 block min-h-[44px] rounded-full py-2.5 text-center text-sm font-semibold transition active:scale-[0.98] ${card.highlight ? 'bg-ink text-paper hover:bg-accent' : 'border border-ink/10 bg-white text-ink/75 hover:border-accent hover:text-accent'}`}>
+              {card.cta}
+            </a>
+          </article>
+        ))}
+      </div>
+
+      <div className="mt-4 grid gap-4">
+        <PaidLoginSteps signedIn={signedIn} checkoutLive={billing.checkoutLive} />
+        <PlanComparisonTable billing={billing} />
+      </div>
+      <p className="mt-3 text-center text-[13px] leading-relaxed text-ink/50">
+        One-time monthly purchase when checkout opens — no auto-debit. Cancel renewal anytime
+        on the Pricing page and keep access until expiry. See the{' '}
+        <a href="#/pricing" className="font-semibold text-accent underline">refund &amp; cancellation policy</a>.
+      </p>
     </section>
   );
 }
@@ -572,10 +907,12 @@ function Home() {
         </div>
       </section>
 
+      <HomePaidPlansSection />
+
       {/* Coming soon teaser */}
       <section className="mx-auto max-w-6xl px-4 py-6 sm:px-5">
         <div className="flex flex-wrap items-end justify-between gap-3">
-          <SectionHeading index="03" title="Coming soon" sub="An honest roadmap — no fake buttons." />
+          <SectionHeading index="04" title="Coming soon" sub="An honest roadmap — no fake buttons." />
           <a href="#/coming-soon" className="inline-flex min-h-[44px] items-center gap-1.5 text-sm font-semibold text-accent hover:underline">
             See the roadmap <ArrowRight className="h-4 w-4" />
           </a>
@@ -673,42 +1010,32 @@ function CharactersPage() {
 }
 
 function PricingPage() {
-  const [plans, setPlans] = useState<{ tier: string; name: string; price_inr: number; days: number }[]>([
-    { tier: 'premium', name: 'Premium', price_inr: 149, days: 30 },
-    { tier: 'ultra', name: 'Ultra', price_inr: 399, days: 30 },
-  ]);
-  const [configured, setConfigured] = useState(false);
-  const [testMode, setTestMode] = useState(false);
-  const [myTier, setMyTier] = useState<string | null>(null);
-  const [until, setUntil] = useState<number | null>(null);
+  const billing = useBillingPlans();
+  const { plans, configured, testMode, myTier, until } = billing;
   const [busy, setBusy] = useState('');
   const [notice, setNotice] = useState('');
   const [invoices, setInvoices] = useState<{ id: number; tier: string; amount_inr: number; status: string; receipt_no: string; razorpay_payment_id: string | null; created_at: number }[]>([]);
   const signedIn = Boolean(localStorage.getItem('wersely-social-token'));
 
-  const load = () => {
+  const loadInvoices = () => {
     const token = localStorage.getItem('wersely-social-token');
-    fetch('/api/social/billing/plans', {
-      headers: token ? { Authorization: `Bearer ${token}` } : {},
-    }).then((r) => r.json()).then((d) => {
-      if (d.plans) setPlans(d.plans);
-      setConfigured(Boolean(d.configured));
-      setTestMode(Boolean(d.test_mode));
-      if (d.me) { setMyTier(d.me.tier); setUntil(d.me.premium_until); }
-    }).catch(() => { /* honest defaults stay */ });
-    if (token) {
-      fetch('/api/social/billing/invoices', {
-        headers: { Authorization: `Bearer ${token}` },
-      }).then((r) => r.json()).then((d) => setInvoices(d.invoices || []))
-        .catch(() => setInvoices([]));
-    }
+    if (!token) { setInvoices([]); return; }
+    fetch('/api/social/billing/invoices', {
+      headers: { Authorization: `Bearer ${token}` },
+    }).then((r) => r.json()).then((d) => setInvoices(d.invoices || []))
+      .catch(() => setInvoices([]));
   };
-  useEffect(load, []);
+  const load = () => { billing.reload(); loadInvoices(); };
+  useEffect(loadInvoices, []);
 
   const pay = async (tier: string) => {
     const token = localStorage.getItem('wersely-social-token');
     if (!token) {
-      setNotice('Create your free Wersely account first (Friends page) — Premium attaches to your username.');
+      setNotice('Create your free Wersely login first (Friends page), sign in, then choose a plan — it attaches to your username.');
+      return;
+    }
+    if (!configured) {
+      setNotice('Checkout is coming soon and not live yet — Razorpay keys are not configured, so no payment was taken.');
       return;
     }
     setBusy(tier); setNotice('');
@@ -750,7 +1077,6 @@ function PricingPage() {
             });
             const v = await vres.json();
             if (!vres.ok) throw new Error(v.detail || 'Verification failed.');
-            setMyTier(v.tier); setUntil(v.premium_until);
             setNotice(`🎉 ${v.tier === 'ultra' ? 'Ultra' : 'Premium'} is active on your account. Verified badge + premium DP frame unlocked!`);
             load();
           } catch (e) {
@@ -776,22 +1102,43 @@ function PricingPage() {
     load();
   };
 
-  const planCard = (tier: string, blurb: string, features: string[], highlight: boolean) => {
+  const planCard = (tier: 'premium' | 'ultra', blurb: string, features: string[], highlight: boolean) => {
     const plan = plans.find((p) => p.tier === tier);
     const price = plan?.price_inr ?? (tier === 'ultra' ? 399 : 149);
+    const days = plan?.days ?? 30;
+    const status = checkoutStatusCopy(billing);
+    const ctaClass = 'mt-7 block min-h-[44px] w-full rounded-full bg-ink py-2.5 text-center text-sm font-semibold text-paper transition hover:bg-accent disabled:cursor-not-allowed disabled:opacity-50';
     return (
-      <div className={`rounded-2xl border p-5 shadow-card ${highlight ? 'border-accent/40 bg-accent-soft/40' : 'border-ink/5 bg-white'}`}>
-        <p className="font-semibold">{tier === 'ultra' ? 'Ultra 👑' : 'Premium ⭐'}</p>
+      <div className={`relative rounded-2xl border p-5 shadow-card ${highlight ? 'border-accent/40 bg-accent-soft/40' : 'border-ink/5 bg-white'}`}>
+        <span className={`absolute right-4 top-4 max-w-[150px] rounded-full px-2.5 py-1 text-center text-[10px] font-bold uppercase leading-tight tracking-wide ${status.badgeTone}`}>
+          {status.badge}
+        </span>
+        <p className="pr-28 font-semibold">{tier === 'ultra' ? 'Ultra 👑' : 'Premium ⭐'}</p>
         <p className="mt-1 text-sm text-ink/55">{blurb}</p>
-        <p className="mt-2 font-display text-3xl font-semibold">₹{price}<span className="text-base font-normal text-ink/45"> / month</span></p>
+        <p className="mt-2 font-display text-3xl font-semibold">₹{price}<span className="text-base font-normal text-ink/45"> / {days} days</span></p>
+        <p className="mt-1 text-xs font-semibold text-accent">Free Wersely login required</p>
         <ul className="mt-5 space-y-2.5 text-sm text-ink/65">
           {features.map((f) => <li key={f} className="flex gap-2"><Check className="mt-0.5 h-4 w-4 shrink-0 text-accent" />{f}</li>)}
         </ul>
-        <button type="button" disabled={busy === tier || !configured}
-          onClick={() => pay(tier)}
-          className="mt-7 block w-full rounded-full bg-ink py-2.5 text-center text-sm font-semibold text-paper transition hover:bg-accent disabled:opacity-50">
-          {busy === tier ? 'Opening Razorpay…' : myTier === tier ? 'Extend 30 days' : `Get ${tier === 'ultra' ? 'Ultra' : 'Premium'} · UPI / Cards`}
-        </button>
+        {!signedIn ? (
+          <a href="#/friends" className={ctaClass}>Create free login first</a>
+        ) : (
+          <button type="button" disabled={busy === tier || billing.loading || !configured}
+            onClick={() => pay(tier)}
+            className={ctaClass}>
+            {busy === tier
+              ? 'Opening Razorpay…'
+              : billing.loading
+                ? 'Checking checkout…'
+                : !configured
+                  ? 'Checkout coming soon'
+                  : testMode
+                    ? `Test checkout · ${tier === 'ultra' ? 'Ultra' : 'Premium'}`
+                    : myTier === tier
+                      ? `Extend ${days} days`
+                      : `Get ${tier === 'ultra' ? 'Ultra' : 'Premium'} · UPI / Cards`}
+          </button>
+        )}
       </div>
     );
   };
@@ -803,22 +1150,15 @@ function PricingPage() {
       </div>
       <section id="pricing" className="mx-auto max-w-6xl scroll-mt-20 px-4 pb-10 sm:px-5">
         <h2 className="text-center font-display text-3xl font-semibold tracking-tight">Simple, honest pricing</h2>
-        <p className="mt-3 text-center text-ink/55">
-          Core PDF tools and Friends &amp; Chat stay free. Premium/Ultra are optional,
-          paid securely via Razorpay (UPI, cards, netbanking, wallets) — one-time
-          monthly purchase, no auto-debit.
+        <p className="mx-auto mt-3 max-w-2xl text-center text-ink/55">
+          Core PDF tools and Friends &amp; Chat stay free. Premium/Ultra are optional
+          and require a free Wersely login first, so the plan attaches to your username.
+          When checkout opens, payment is via Razorpay (UPI, cards, netbanking, wallets) —
+          one-time monthly purchase, no auto-debit.
         </p>
-        {testMode && (
-          <p className="mx-auto mt-4 max-w-xl rounded-2xl bg-gold/15 px-4 py-3 text-center text-sm font-medium">
-            🧪 Test mode — Razorpay test keys are active. Use test UPI/cards; no real money moves.
-          </p>
-        )}
-        {!configured && (
-          <p className="mx-auto mt-4 max-w-xl rounded-2xl bg-ink/5 px-4 py-3 text-center text-sm text-ink/60">
-            Payments are not configured on this server yet (Razorpay keys pending) — checkout
-            buttons activate once the owner adds them. No fake checkout.
-          </p>
-        )}
+        <div className="mx-auto mt-5 max-w-3xl">
+          <CheckoutStatusBanner billing={billing} />
+        </div>
         {myTier && (
           <p className="mx-auto mt-4 max-w-xl rounded-2xl bg-accent-soft px-4 py-3 text-center text-sm font-medium">
             ✓ You are {myTier === 'ultra' ? 'Ultra' : 'Premium'}
@@ -827,11 +1167,9 @@ function PricingPage() {
           </p>
         )}
         {notice && <p className="mx-auto mt-4 max-w-xl rounded-2xl bg-white px-4 py-3 text-center text-sm shadow-card" role="status">{notice}</p>}
-        {!signedIn && (
-          <p className="mt-4 text-center text-sm text-ink/55">
-            Premium attaches to your free Wersely username — <a className="font-semibold text-accent underline" href="#/friends">create it on the Friends page</a> first.
-          </p>
-        )}
+        <div className="mt-5">
+          <PaidLoginSteps signedIn={signedIn} checkoutLive={billing.checkoutLive} />
+        </div>
         <div className="mt-6 grid gap-3 md:grid-cols-3">
           <div className="rounded-2xl border border-ink/5 bg-white p-5 shadow-card">
             <p className="font-semibold">Free</p>
@@ -844,20 +1182,24 @@ function PricingPage() {
             </ul>
             <a href="#/tools" className="mt-7 block rounded-full border border-ink/10 bg-white py-2.5 text-center text-sm font-semibold text-ink/70">Start free</a>
           </div>
-          {planCard('premium', 'For power users who live in Wersely.', [
-            'Verified badge ✓ on your profile',
+          {planCard('premium', 'Status, comfort and bigger social limits.', [
+            'Everything in Free',
+            'Verified Premium badge ✓',
             'Premium animated DP frame',
             '2× Wersely coins on activity',
-            'Bigger limits — groups up to 100 members, 10 teams',
-            'Everything in Free',
+            '40 groups owned · 100 members · 10 teams',
           ], true)}
-          {planCard('ultra', 'The full golden treatment.', [
+          {planCard('ultra', 'The golden treatment for Wersely regulars.', [
             'Everything in Premium',
-            'Ultra verified badge + golden DP frame',
+            'Ultra gold verified badge ✓',
+            'Golden animated DP frame',
             '2× Wersely coins on activity',
-            'Highest group/team limits',
-            'Support Wersely’s future 💛',
+            '40 groups owned · 100 members · 10 teams',
           ], false)}
+        </div>
+
+        <div className="mt-6">
+          <PlanComparisonTable billing={billing} />
         </div>
 
         <div className="mx-auto mt-8 max-w-3xl rounded-2xl border border-ink/5 bg-white p-5 text-sm leading-relaxed text-ink/65 shadow-card">

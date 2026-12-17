@@ -158,13 +158,19 @@ export function TermsSection() {
       abuse handling; you are responsible for what you ask, compliment,
       confess or announce. Teams share announcements/activity counts only —
       never document storage.</li>
-    <li><strong>Premium (₹149/month) &amp; Ultra (₹399/month)</strong> are
-      optional paid plans via Razorpay (UPI, cards, netbanking, wallets) —
-      a one-time monthly purchase for 30 days with <strong>no auto-debit</strong>.
-      Cancel renewal anytime on the Pricing page; access continues until
-      expiry. Benefits: verified badge, premium animated DP frame, 2×
-      activity coins and bigger group/team limits. Core PDF tools and
-      Friends &amp; Chat stay free.</li>
+    <li><strong>Premium (₹149 for 30 days) &amp; Ultra (₹399 for 30 days)</strong> are
+      optional paid plans. A <strong>free Wersely login is required first</strong>:
+      create your username, sign in, then choose a plan so it attaches to your
+      account — paid plans cannot be bought as a guest. Checkout is
+      <strong> not live until Razorpay keys are configured</strong>; Home and
+      Pricing show coming-soon, test-mode or live status honestly, and no
+      payment is taken while checkout is not live. When live, payment is via
+      Razorpay (UPI, cards, netbanking, wallets) — a one-time monthly purchase
+      for 30 days with <strong>no auto-debit</strong>. Cancel renewal anytime
+      on the Pricing page; access continues until expiry. Benefits: verified
+      badge (gold for Ultra), premium/golden animated DP frame, 2× activity
+      coins and bigger group/team limits (40 groups owned, 100 group members,
+      10 teams). Core PDF tools and Friends &amp; Chat stay free.</li>
     <li><strong>Refunds:</strong> duplicate charges, or money deducted but
       your plan did not activate — contact support with the Razorpay
       payment id for activation or a full refund. Failed payments where
