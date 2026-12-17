@@ -1,0 +1,23 @@
+# Render Blueprint — one free web service (Docker) serving frontend + API.
+# Documents are never stored. Optional Friends/Chat accounts use SQLite on
+# the service disk — on Render's free plan that disk is EPHEMERAL, so
+# accounts/chats reset on redeploy/restart. Attach a persistent disk or
+# move to Postgres for permanent social data (see README).
+services:
+  - type: web
+    name: wersely
+    runtime: docker
+    plan: free
+    dockerfilePath: ./Dockerfile
+    healthCheckPath: /api/health
+    envVars:
+      - key: MAX_UPLOAD_MB
+        value: "25"
+      - key: RATE_LIMIT_PER_MINUTE
+        value: "60"
+      - key: DOWNLOAD_TTL_SECONDS
+        value: "600"
+      - key: WERSELY_DB_PATH
+        value: "/app/data/wersely.db"
+      - key: SOCIAL_BURST_PER_MINUTE
+        value: "30"

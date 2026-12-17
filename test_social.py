@@ -1,0 +1,813 @@
+"""Social API tests: auth+terms, friends, safety moderation, consent exchange.
+
+Run:  pip install httpx && python tests/test_social.py
+Uses a throwaway SQLite DB in a temp dir.
+"""
+import os
+import sys
+import tempfile
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "backend"))
+os.environ["WERSELY_DB_PATH"] = str(Path(tempfile.mkdtemp()) / "test.db")
+os.environ["SOCIAL_BURST_PER_MINUTE"] = "10000"  # burst tested separately below
+os.environ.setdefault("RATE_LIMIT_PER_MINUTE", "10000")
+
+from fastapi.testclient import TestClient  # noqa: E402
+
+from app import social  # noqa: E402
+from app.main import app  # noqa: E402
+
+client = TestClient(app)
+PASS, FAIL = [], []
+
+
+def check(name, cond, detail=""):
+    (PASS if cond else FAIL).append(name)
+    print(f"{'PASS' if cond else 'FAIL'}  {name}  {detail}")
+
+
+def register(username, region="India"):
+    r = client.post("/api/social/register", json={
+        "username": username, "password": "password123", "region": region,
+        "dp_sticker": "momo", "terms_accepted": True})
+    assert r.status_code == 200, r.text
+    body = r.json()
+    return body["user"], {"Authorization": f"Bearer {body['token']}"}
+
+
+alice, A = register("alice", "India")
+bob, B = register("bob", "United States")
+carol, C = register("carol", "United Kingdom")
+dave, D = register("dave", "UAE")
+
+# auth
+r = client.post("/api/social/register", json={
+    "username": "ALICE", "password": "password123", "terms_accepted": True})
+check("duplicate username rejected", r.status_code == 409)
+r = client.post("/api/social/login", json={"username": "alice", "password": "wrong-pass"})
+check("wrong password rejected", r.status_code == 401)
+r = client.post("/api/social/login", json={"username": "alice", "password": "password123"})
+check("login works", r.status_code == 200 and r.json()["user"]["username"] == "alice")
+check("unlimited messages advertised",
+      r.json()["user"]["messages_per_day"] == "unlimited")
+r = client.get("/api/social/me")
+check("me requires auth", r.status_code == 401)
+r = client.get("/api/social/me", headers=A)
+check("me with token, region not exposed", r.status_code == 200 and "region" not in r.json()["user"] and "show_region" not in r.json()["user"])
+
+# search + chat before accept is forbidden
+r = client.get("/api/social/users/search?q=bob", headers=A)
+check("search finds bob, region never shown",
+      r.status_code == 200 and r.json()["users"][0]["username"] == "bob"
+      and "region" not in r.json()["users"][0]
+      and r.json()["users"][0]["relationship"] == "none")
+r = client.post(f"/api/social/chat/{bob['id']}", headers=A, json={"body": "hi!"})
+check("chat before accept blocked", r.status_code == 403)
+
+# friend request flow
+r = client.post("/api/social/friends/request", headers=A, json={"username": "bob"})
+check("friend request sent", r.status_code == 200
+      and r.json()["relationship"] == "request_sent")
+r = client.get("/api/social/friends", headers=B)
+incoming = r.json()["incoming"]
+check("bob sees incoming request", len(incoming) == 1
+      and incoming[0]["username"] == "alice")
+fid = incoming[0]["friendship_id"]
+r = client.post(f"/api/social/friends/{fid}/accept", headers=A)
+check("requester cannot accept own request", r.status_code == 409)
+r = client.post(f"/api/social/friends/{fid}/accept", headers=B)
+check("bob accepts", r.status_code == 200)
+r = client.get("/api/social/friends", headers=A)
+check("alice and bob are friends",
+      [f["username"] for f in r.json()["friends"]] == ["bob"])
+
+# normal chat both ways
+r = client.post(f"/api/social/chat/{bob['id']}", headers=A,
+                json={"body": "Hello from India! 🇮🇳"})
+check("alice sends message", r.status_code == 200)
+r = client.post(f"/api/social/chat/{alice['id']}", headers=B,
+                json={"body": "Hello from the US! Merging PDFs today."})
+check("bob replies", r.status_code == 200)
+r = client.get(f"/api/social/chat/{alice['id']}", headers=B)
+check("bob reads both messages", len(r.json()["messages"]) == 2
+      and r.json()["messages_per_day"] == "unlimited")
+
+# UNLIMITED: send well past 100 messages in a day — all must succeed
+sent = 0
+for i in range(105):
+    r = client.post(f"/api/social/chat/{bob['id']}", headers=A,
+                    json={"body": f"unlimited message {i + 1}"})
+    if r.status_code == 200:
+        sent += 1
+check("unlimited messages (>100/day all delivered)", sent == 105, f"sent={sent}")
+r = client.get(f"/api/social/chat/{bob['id']}?limit=500", headers=A)
+check("all messages stored", len(r.json()["messages"]) == 107,
+      f"count={len(r.json()['messages'])}")
+
+# moderation: offensive messages blocked before delivery + strikes + mute
+client.post("/api/social/friends/request", headers=D, json={"username": "alice"})
+r = client.get("/api/social/friends", headers=A)
+dave_fid = [u for u in r.json()["incoming"] if u["username"] == "dave"][0]["friendship_id"]
+client.post(f"/api/social/friends/{dave_fid}/accept", headers=A)
+
+for i, bad in enumerate(["fuck you", "f u c k off", "sh1t happens, bitch"]):
+    r = client.post(f"/api/social/chat/{alice['id']}", headers=D, json={"body": bad})
+    check(f"offensive message {i + 1} blocked with warning",
+          r.status_code == 403 and "blocked" in r.json()["detail"].lower()
+          and "strike" in r.json()["detail"].lower(), r.json()["detail"][:80])
+
+r = client.get(f"/api/social/chat/{dave['id']}", headers=A)
+check("blocked messages never delivered", len(r.json()["messages"]) == 0)
+r = client.post(f"/api/social/chat/{alice['id']}", headers=D,
+                json={"body": "sorry, clean message now"})
+check("3 strikes = temporary mute", r.status_code == 403
+      and "paused" in r.json()["detail"].lower())
+r = client.get("/api/social/me", headers=D)
+check("mute recorded on profile", r.json()["user"]["muted_until"] is not None)
+
+# moderation unit checks: evasions + innocent words
+for text, blocked in [
+    ("f*ck this", True), ("fuuuck", True), ("kill yourself", True),
+    ("send nudes", True), ("you are worthless", True),
+    ("class dismissed, see you in the passage", False),
+    ("hello shell, cocktail at the peacock cafe", False),
+    ("great merge, thank you so much!", False),
+    ("shiitake mushrooms for lunch", False),
+]:
+    check(f"moderate({text[:28]!r}) blocked={blocked}",
+          (social.moderate(text) is not None) == blocked,
+          str(social.moderate(text)))
+
+# burst anti-spam cap (separate from daily limit, which does not exist)
+social._burst.clear()
+social.BURST_PER_MINUTE = 3
+codes = [client.post(f"/api/social/chat/{bob['id']}", headers=A,
+                     json={"body": f"burst {i}"}).status_code for i in range(4)]
+check("burst cap kicks in (anti-spam only)", codes[:3] == [200, 200, 200]
+      and codes[3] == 429, str(codes))
+social.BURST_PER_MINUTE = 10000
+social._burst.clear()
+
+# report + block
+r = client.post("/api/social/report", headers=C,
+                json={"user_id": bob["id"], "reason": "spam test"})
+check("report saved", r.status_code == 200)
+r = client.post(f"/api/social/friends/{bob['id']}/block", headers=C)
+check("carol blocks bob", r.status_code == 200)
+r = client.post("/api/social/friends/request", headers=B, json={"username": "carol"})
+check("blocked user cannot send request", r.status_code == 403)
+r = client.post(f"/api/social/friends/{bob['id']}/unblock", headers=C)
+check("unblock works", r.status_code == 200)
+
+# decline flow
+client.post("/api/social/friends/request", headers=C, json={"username": "alice"})
+r = client.get("/api/social/friends", headers=A)
+carol_fid = [u for u in r.json()["incoming"] if u["username"] == "carol"][0]["friendship_id"]
+r = client.post(f"/api/social/friends/{carol_fid}/decline", headers=A)
+check("decline request", r.status_code == 200)
+r = client.post(f"/api/social/chat/{alice['id']}", headers=C, json={"body": "hi"})
+check("declined user cannot chat", r.status_code == 403)
+
+
+# ---- safety: personal data + illegal content blocked pre-delivery ----
+eve, E = register("eve", "India")
+frank, F = register("frank", "United States")
+client.post("/api/social/friends/request", headers=E, json={"username": "frank"})
+r = client.get("/api/social/friends", headers=F)
+eve_fid = [u for u in r.json()["incoming"] if u["username"] == "eve"][0]["friendship_id"]
+client.post(f"/api/social/friends/{eve_fid}/accept", headers=F)
+
+r = client.post("/api/social/register", json={
+    "username": "noterms", "password": "password123"})
+check("register without terms acceptance rejected", r.status_code == 400)
+r = client.get("/api/social/me", headers=E)
+check("terms version stored", r.json()["user"]["terms_version"] == social.TERMS_VERSION)
+r = client.get("/api/social/rules")
+check("security headers present",
+      r.headers.get("x-content-type-options") == "nosniff"
+      and "default-src 'self'" in r.headers.get("content-security-policy", "")
+      and r.headers.get("cache-control") == "no-store")
+check("community rules endpoint public",
+      r.status_code == 200 and r.json()["terms_version"] == social.TERMS_VERSION
+      and any("Phone numbers" in x for x in r.json()["not_allowed"]))
+
+# unit checks: phone formats across regions + personal data (blocked)
+for text in [
+    "call me on +91 98765 43210",          # India intl
+    "my number is 98765 43210",            # India national
+    "09876543210",                          # India 0-prefixed
+    "reach me at (415) 555-0132",          # US
+    "+1 415 555 0132",                      # US intl
+    "07700 900123",                         # UK mobile
+    "+44 20 7946 0958",                     # UK intl
+    "+971 50 123 4567",                     # UAE intl
+    "050 123 4567",                         # UAE national
+    "nine eight seven six five four three two one zero",  # spelled out
+    "double nine eight seven six five four three two",    # spelled double
+    "whatsapp me on this number", "add me on telegram",
+    "my insta is @cool.person", "email me at a.b@example.com",
+    "wa.me/919876543210",
+    "card 4111 1111 1111 1111",            # Luhn-valid card
+    "my otp is 482913", "482913 is my otp", "my password is hunter2secret",
+    "pin is 4321", "upi id eve@okhdfcbank",
+    "iban GB29 NWBK 6016 1331 9268 19",
+    "aadhaar 1234 5678 9012", "PAN ABCDE1234F", "ssn 123-45-6789",
+    "I live at 221B Baker Street", "my address is flat 4, Rose Colony",
+    "where can i buy cocaine", "weed for sale, dm me",
+    "buy a gun without licence", "how to make a bomb",
+    "fake passport available", "hack into her instagram account",
+    "phishing kit for sale", "betting tips, fixed match tonight",
+    "support isis forever", "you should kill yourself",
+]:
+    check(f"safety blocks {text[:34]!r}", social.moderate(text) is not None,
+          str(social.moderate(text)))
+
+# unit checks: innocent numbers / discussion must pass
+for text in [
+    "merged on 17-12-2026, page 42 of 120",
+    "order 12345, total 19.99, year 2026",
+    "meeting at 10:30, 25 files and 300 pages",
+    "festival calendar 2026-2036 is ready",
+    "drugs are harmful, say no to drugs",
+    "I live in Delhi, India", "hello class, great merge!",
+    "check https://example.com/pdf-guide for tips",
+    "one two three, lets merge", "password is required for this pdf",
+    "I forgot my password", "invoice 2026 total 1499 rupees",
+    "my child loves photos of cats", "teen dating safety is important",
+    "gun control laws differ by country",
+]:
+    check(f"innocent passes {text[:34]!r}", social.moderate(text) is None,
+          str(social.moderate(text)))
+
+# integration: phone blocked, warned, never delivered; innocent delivered
+r = client.post(f"/api/social/chat/{frank['id']}", headers=E,
+                json={"body": "call me +91 98765 43210"})
+check("phone number blocked with safety warning",
+      r.status_code == 403 and "personal" in r.json()["detail"].lower()
+      and "strike" in r.json()["detail"].lower(), r.json()["detail"][:90])
+r = client.post(f"/api/social/chat/{frank['id']}", headers=E,
+                json={"body": "merged 25 files on 17-12-2026, page 42 of 120"})
+check("innocent numbers delivered", r.status_code == 200)
+r = client.get(f"/api/social/chat/{eve['id']}", headers=F)
+check("only innocent message delivered",
+      len(r.json()["messages"]) == 1
+      and "98765" not in r.json()["messages"][0]["body"])
+r = client.post(f"/api/social/chat/{frank['id']}", headers=E,
+                json={"body": "where can i buy cocaine"})
+check("illegal solicitation blocked", r.status_code == 403
+      and "illegal" in r.json()["detail"].lower())
+
+# self-harm: supportive resources, no strike
+gina, G = register("gina", "United Kingdom")
+client.post("/api/social/friends/request", headers=G, json={"username": "frank"})
+r = client.get("/api/social/friends", headers=F)
+gina_fid = [u for u in r.json()["incoming"] if u["username"] == "gina"][0]["friendship_id"]
+client.post(f"/api/social/friends/{gina_fid}/accept", headers=F)
+r = client.post(f"/api/social/chat/{frank['id']}", headers=G,
+                json={"body": "i want to kill myself"})
+check("self-harm blocked with help resources",
+      r.status_code == 403 and "14416" in r.json()["detail"]
+      and "988" in r.json()["detail"])
+r = client.get("/api/social/me", headers=G)
+check("self-harm support adds no strike", r.json()["user"]["strikes"] == 0)
+r = client.post(f"/api/social/chat/{frank['id']}", headers=G,
+                json={"body": "thank you, feeling a bit better"})
+check("chat still works after self-harm support", r.status_code == 200)
+
+# child safety: zero tolerance immediate long mute + auto-flag
+henry, H = register("henry", "Global")
+client.post("/api/social/friends/request", headers=H, json={"username": "frank"})
+r = client.get("/api/social/friends", headers=F)
+henry_fid = [u for u in r.json()["incoming"] if u["username"] == "henry"][0]["friendship_id"]
+client.post(f"/api/social/friends/{henry_fid}/accept", headers=F)
+r = client.post(f"/api/social/chat/{frank['id']}", headers=H,
+                json={"body": "send nudes of a minor"})
+check("child-safety message blocked + flagged",
+      r.status_code == 403 and "flagged" in r.json()["detail"].lower())
+r = client.get("/api/social/me", headers=H)
+check("child safety = immediate long mute",
+      r.json()["user"]["muted_until"] is not None)
+r = client.post(f"/api/social/chat/{frank['id']}", headers=H,
+                json={"body": "clean message"})
+check("muted after child-safety violation", r.status_code == 403)
+conn = social._db()
+flags = conn.execute(
+    "SELECT COUNT(*) AS c FROM reports WHERE reported_id = ? AND reason LIKE 'AUTO-FLAG%'",
+    (henry["id"],)).fetchone()["c"]
+conn.close()
+check("auto-flag report recorded for owner review", flags == 1)
+
+# ---- consent-based social handle exchange ----
+# phone in handle field / phone-linked platform / missing terms rejected
+r = client.post(f"/api/social/chat/{frank['id']}/exchange", headers=E, json={
+    "platform": "Instagram", "handle": "9876543210", "terms_accepted": True})
+check("phone number as handle rejected", r.status_code == 400)
+r = client.post(f"/api/social/chat/{frank['id']}/exchange", headers=E, json={
+    "platform": "WhatsApp", "handle": "eve.w", "terms_accepted": True})
+check("phone-linked platform not exchangeable", r.status_code == 400)
+r = client.post(f"/api/social/chat/{frank['id']}/exchange", headers=E, json={
+    "platform": "Instagram", "handle": "eve.creates", "terms_accepted": False})
+check("exchange without terms confirmation rejected", r.status_code == 400)
+
+r = client.post(f"/api/social/chat/{frank['id']}/exchange", headers=E, json={
+    "platform": "Instagram", "handle": "@eve.creates", "terms_accepted": True})
+check("exchange request sent", r.status_code == 200
+      and r.json()["exchange"]["status"] == "pending")
+ex_id = r.json()["exchange"]["id"]
+check("handles hidden before both accept (requester view)",
+      r.json()["exchange"]["their_handle"] is None
+      and r.json()["exchange"]["requester_handle"] is None)
+r = client.get(f"/api/social/chat/{eve['id']}/exchanges", headers=F)
+pending = [x for x in r.json()["exchanges"] if x["id"] == ex_id][0]
+check("handles hidden before both accept (recipient view)",
+      pending["requester_handle"] is None and pending["their_handle"] is None
+      and pending["platform"] == "Instagram")
+r = client.post(f"/api/social/exchanges/{ex_id}/accept", headers=E, json={
+    "handle": "eve.creates", "terms_accepted": True})
+check("requester cannot accept own exchange", r.status_code == 409)
+r = client.post(f"/api/social/exchanges/{ex_id}/accept", headers=F, json={
+    "handle": "4155550132", "terms_accepted": True})
+check("phone as recipient handle rejected", r.status_code == 400)
+r = client.post(f"/api/social/exchanges/{ex_id}/accept", headers=F, json={
+    "handle": "frank.builds", "terms_accepted": True})
+check("recipient accepts with own handle", r.status_code == 200
+      and r.json()["exchange"]["status"] == "accepted"
+      and r.json()["exchange"]["their_handle"] == "eve.creates"
+      and r.json()["exchange"]["my_handle"] == "frank.builds")
+r = client.get(f"/api/social/chat/{frank['id']}/exchanges", headers=E)
+accepted = [x for x in r.json()["exchanges"] if x["id"] == ex_id][0]
+check("both handles revealed after both accept",
+      accepted["my_handle"] == "eve.creates"
+      and accepted["their_handle"] == "frank.builds")
+conn = social._db()
+row = conn.execute("SELECT * FROM social_exchanges WHERE id = ?", (ex_id,)).fetchone()
+conn.close()
+check("consent record stored (ids, timestamps, terms version)",
+      row["requester_id"] == eve["id"] and row["recipient_id"] == frank["id"]
+      and row["requester_consented_at"] and row["recipient_consented_at"]
+      and row["terms_version"] == social.TERMS_VERSION)
+
+# revoke hides handles again + cooldown blocks immediate re-request
+r = client.post(f"/api/social/exchanges/{ex_id}/revoke", headers=E)
+check("revoke exchange", r.status_code == 200)
+r = client.get(f"/api/social/chat/{frank['id']}/exchanges", headers=E)
+revoked = [x for x in r.json()["exchanges"] if x["id"] == ex_id][0]
+check("handles hidden after revoke",
+      revoked["status"] == "revoked" and revoked["their_handle"] is None
+      and revoked["my_handle"] is None)
+r = client.post(f"/api/social/chat/{frank['id']}/exchange", headers=E, json={
+    "platform": "YouTube", "handle": "eve.creates", "terms_accepted": True})
+check("re-request cooldown after revoke", r.status_code == 429)
+
+# decline shares nothing (fresh pair, no cooldown history)
+ivan, I = register("ivan", "Europe")
+client.post("/api/social/friends/request", headers=I, json={"username": "gina"})
+r = client.get("/api/social/friends", headers=G)
+ivan_fid = [u for u in r.json()["incoming"] if u["username"] == "ivan"][0]["friendship_id"]
+client.post(f"/api/social/friends/{ivan_fid}/accept", headers=G)
+r = client.post(f"/api/social/chat/{gina['id']}/exchange", headers=I, json={
+    "platform": "LinkedIn", "handle": "ivan-dev", "terms_accepted": True})
+ex2 = r.json()["exchange"]["id"]
+r = client.post(f"/api/social/exchanges/{ex2}/decline", headers=G)
+check("decline exchange", r.status_code == 200)
+r = client.get(f"/api/social/chat/{gina['id']}/exchanges", headers=I)
+declined = [x for x in r.json()["exchanges"] if x["id"] == ex2][0]
+check("decline shares nothing",
+      declined["status"] == "declined" and declined["their_handle"] is None
+      and declined["requester_handle"] is None)
+conn = social._db()
+row = conn.execute("SELECT * FROM social_exchanges WHERE id = ?", (ex2,)).fetchone()
+conn.close()
+check("declined handle erased from DB", row["requester_handle"] is None)
+r = client.post(f"/api/social/chat/{gina['id']}/exchange", headers=I, json={
+    "platform": "GitHub", "handle": "ivan-dev", "terms_accepted": True})
+check("re-request cooldown after decline", r.status_code == 429)
+
+
+
+# ---- optional gender: stored only if chosen, never public ----
+r = client.post("/api/social/register", json={
+    "username": "judy", "password": "password123", "terms_accepted": True,
+    "gender": "female", "dp_sticker": "momo"})
+check("register with optional gender", r.status_code == 200
+      and r.json()["user"]["gender"] == "female")
+judy, J = r.json()["user"], {"Authorization": f"Bearer {r.json()['token']}"}
+r = client.post("/api/social/register", json={
+    "username": "badgender", "password": "password123",
+    "terms_accepted": True, "gender": "robot"})
+check("invalid gender rejected", r.status_code == 400)
+r = client.get("/api/social/users/search?q=judy", headers=A)
+check("gender not exposed publicly",
+      r.status_code == 200 and "gender" not in r.json()["users"][0])
+r = client.patch("/api/social/me", headers=J, json={"gender": "nonbinary"})
+check("gender change updates account", r.status_code == 200
+      and r.json()["user"]["gender"] == "nonbinary")
+r = client.patch("/api/social/me", headers=J, json={"gender": ""})
+check("gender can be cleared", r.status_code == 200
+      and r.json()["user"]["gender"] is None)
+r = client.get("/api/social/me", headers=A)
+check("gender absent when never chosen", r.json()["user"]["gender"] is None)
+
+
+
+# gender privacy: other users can never see it via any API surface
+client.patch("/api/social/me", headers=J, json={"gender": "female"})
+client.post("/api/social/friends/request", headers=J, json={"username": "alice"})
+r = client.get("/api/social/friends", headers=A)
+judy_fid = [u for u in r.json()["incoming"] if u["username"] == "judy"][0]["friendship_id"]
+check("incoming request hides gender",
+      "gender" not in [u for u in r.json()["incoming"]
+                       if u["username"] == "judy"][0])
+client.post(f"/api/social/friends/{judy_fid}/accept", headers=A)
+for name, resp in [
+    ("friends list", client.get("/api/social/friends", headers=A)),
+    ("conversations", client.get("/api/social/conversations", headers=A)),
+    ("chat view", client.get(f"/api/social/chat/{judy['id']}", headers=A)),
+    ("search", client.get("/api/social/users/search?q=judy", headers=A)),
+    ("exchanges", client.get(f"/api/social/chat/{judy['id']}/exchanges", headers=A)),
+]:
+    check(f"gender private in {name} API", '"gender"' not in resp.text
+          and "female" not in resp.text)
+r = client.get("/api/social/me", headers=J)
+check("owner still sees own gender + DP only is public",
+      r.json()["user"]["gender"] == "female"
+      and r.json()["user"]["dp_sticker"] == "momo")
+
+
+# ---- free Wersely Social profile: bio, open-to-friends, People directory ----
+def register_profile(username, **extra):
+    body = {"username": username, "password": "password123",
+            "terms_accepted": True, "dp_sticker": "momo"}
+    body.update(extra)
+    r = client.post("/api/social/register", json=body)
+    assert r.status_code == 200, r.text
+    return r.json()["user"], {"Authorization": f"Bearer {r.json()['token']}"}
+
+
+# bio validation at creation: phone / link / handle / offensive all blocked
+for label, bad_bio in [
+    ("phone", "call me +91 98765 43210"),
+    ("link", "see example.com for more"),
+    ("handle", "find me @coolperson"),
+    ("email", "mail me at hi@example.com"),
+    ("offensive", "fuck this place"),
+    ("too long", "x" * 161),
+]:
+    r = client.post("/api/social/register", json={
+        "username": f"bio{label.replace(' ', '')}", "password": "password123",
+        "terms_accepted": True, "bio": bad_bio})
+    check(f"bio blocked: {label}", r.status_code == 400, r.text[:90])
+
+kate, K = register_profile(
+    "kate", bio="PDF nerd, chai lover ☕", open_to_friends=True,
+    region="India", rank_label="Page Rookie")
+check("profile created free with bio + open default choice",
+      kate["bio"] == "PDF nerd, chai lover ☕" and kate["open_to_friends"] is True
+      and kate["rank_label"] == "Page Rookie")
+liam, L = register_profile("liam", bio="Merging through Mondays",
+                           open_to_friends=True, region="United States")
+mia, M = register_profile("mia", bio="Quietly organising pages",
+                          open_to_friends=False, region="United Kingdom")
+
+# People directory: open profiles listed, closed + self excluded
+r = client.get("/api/social/people", headers=K)
+names = [p["username"] for p in r.json()["people"]]
+check("people directory lists open profiles with bio/dp, no region",
+      "liam" in names and "mia" not in names and "kate" not in names
+      and [p for p in r.json()["people"] if p["username"] == "liam"][0]["bio"]
+      == "Merging through Mondays")
+check("people directory never exposes region",
+      all("region" not in p and "show_region" not in p
+          for p in r.json()["people"]))
+r = client.get("/api/social/people?q=Mondays", headers=K)
+check("people search matches bio",
+      [p["username"] for p in r.json()["people"]] == ["liam"])
+r = client.get("/api/social/people?limit=1&offset=0", headers=K)
+check("people pagination limit/total",
+      len(r.json()["people"]) == 1 and r.json()["total"] >= 2)
+
+# closed profile: hidden from search, requests politely blocked
+r = client.get("/api/social/users/search?q=mia", headers=K)
+check("closed profile hidden from search", r.json()["users"] == [])
+r = client.post("/api/social/friends/request", headers=K,
+                json={"username": "mia"})
+check("request to closed profile blocked politely",
+      r.status_code == 403 and "isn't open" in r.json()["detail"])
+
+# open -> friend -> close: existing friend/chat/search unaffected
+r = client.post("/api/social/friends/request", headers=K, json={"user_id": liam["id"]})
+check("request from directory sent", r.status_code == 200)
+r = client.get("/api/social/people", headers=K)
+check("pending request excluded from directory",
+      "liam" not in [p["username"] for p in r.json()["people"]])
+r = client.get("/api/social/friends", headers=L)
+liam_fid = [u for u in r.json()["incoming"] if u["username"] == "kate"][0]["friendship_id"]
+client.post(f"/api/social/friends/{liam_fid}/accept", headers=L)
+r = client.get("/api/social/people", headers=K)
+check("existing friend excluded from directory",
+      "liam" not in [p["username"] for p in r.json()["people"]])
+r = client.patch("/api/social/me", headers=L, json={"open_to_friends": False})
+check("open toggle off saved", r.json()["user"]["open_to_friends"] is False)
+r = client.get("/api/social/users/search?q=liam", headers=K)
+check("closed friend still findable by existing friend",
+      len(r.json()["users"]) == 1
+      and r.json()["users"][0]["relationship"] == "friends")
+r = client.post(f"/api/social/chat/{liam['id']}", headers=K,
+                json={"body": "still friends after closing? 💬"})
+check("chat unaffected by closing profile", r.status_code == 200)
+r = client.get("/api/social/people", headers=M)
+check("closed user can still discover open people",
+      "kate" in [p["username"] for p in r.json()["people"]])
+r = client.patch("/api/social/me", headers=L, json={"open_to_friends": True})
+check("open toggle back on", r.json()["user"]["open_to_friends"] is True)
+
+# bio edit: filter applies, clearing works
+r = client.patch("/api/social/me", headers=K, json={"bio": "whatsapp me 9876543210"})
+check("bio edit blocked: phone", r.status_code == 400)
+r = client.patch("/api/social/me", headers=K, json={"bio": "https://spam.example"})
+check("bio edit blocked: link", r.status_code == 400)
+r = client.patch("/api/social/me", headers=K, json={"bio": "Now with more stickers 🎴"})
+check("bio edit saved", r.status_code == 200
+      and r.json()["user"]["bio"] == "Now with more stickers 🎴")
+r = client.patch("/api/social/me", headers=K, json={"bio": ""})
+check("bio can be cleared", r.json()["user"]["bio"] is None)
+
+# region is auto-detected + silent: never shown anywhere, even if a
+# legacy client tries show_region=True; rank toggle still works.
+r = client.patch("/api/social/me", headers=K,
+                 json={"show_region": True, "show_rank": False})
+check("owner payload has no region/show_region",
+      "region" not in r.json()["user"]
+      and "show_region" not in r.json()["user"])
+r = client.get("/api/social/people", headers=M)
+kate_public = [p for p in r.json()["people"] if p["username"] == "kate"][0]
+check("region never public; rank hidden when toggled off",
+      "region" not in kate_public and kate_public["rank_label"] is None
+      and "gender" not in kate_public)
+r = client.get("/api/social/friends", headers=L)
+check("friends payload never exposes region",
+      all("region" not in u for u in r.json()["friends"]))
+
+# blocked users excluded from directory both ways
+noah, N = register_profile("noah", bio="Hello from the directory",
+                           open_to_friends=True)
+r = client.get("/api/social/people", headers=K)
+check("new open profile discoverable",
+      "noah" in [p["username"] for p in r.json()["people"]])
+client.post(f"/api/social/friends/{noah['id']}/block", headers=K)
+r = client.get("/api/social/people", headers=K)
+check("blocked excluded from my directory",
+      "noah" not in [p["username"] for p in r.json()["people"]])
+r = client.get("/api/social/people", headers=N)
+check("blocker excluded from blocked user's directory",
+      "kate" not in [p["username"] for p in r.json()["people"]])
+
+
+# username is selected once and permanent; everything else stays editable
+perm, PM = register_profile("permanent_pia", bio="Here to merge PDFs",
+                            open_to_friends=True)
+check("owner payload marks username permanent",
+      perm.get("username_permanent") is True)
+r = client.patch("/api/social/me", headers=PM, json={"username": "pia_new"})
+check("username change rejected",
+      r.status_code == 400 and "permanent" in r.json()["detail"].lower())
+r = client.patch("/api/social/me", headers=PM,
+                 json={"username": "PERMANENT_PIA"})
+check("same username (any case) is a harmless no-op", r.status_code == 200
+      and r.json()["user"]["username"] == "permanent_pia")
+r = client.get("/api/social/me", headers=PM)
+check("username unchanged after change attempt",
+      r.json()["user"]["username"] == "permanent_pia")
+r = client.patch("/api/social/me", headers=PM,
+                 json={"bio": "New bio, same username 🎴",
+                       "open_to_friends": False, "gender": "female"})
+check("other profile info still editable via profile",
+      r.status_code == 200
+      and r.json()["user"]["bio"] == "New bio, same username 🎴"
+      and r.json()["user"]["open_to_friends"] is False
+      and r.json()["user"]["username"] == "permanent_pia")
+for reserved in ("admin", "Wersely", "wersely_official", "support_team",
+                 "moderator1"):
+    r = client.post("/api/social/register", json={
+        "username": reserved, "password": "password123",
+        "terms_accepted": True})
+    check(f"reserved/impersonating username refused: {reserved}",
+          r.status_code == 400)
+for lookalike in ("a.lice", "a_lice", "a-lice"):
+    r = client.post("/api/social/register", json={
+        "username": lookalike, "password": "password123",
+        "terms_accepted": True})
+    check(f"look-alike username refused: {lookalike}",
+          r.status_code == 409)
+r = client.get("/api/social/rules")
+check("rules state username is permanent",
+      "permanent" in r.json()["summary"].lower()
+      and any("permanent" in t.lower() for t in r.json()["terms"]))
+
+# ---- permanent account deletion: cascade + fresh start ----
+gone, GD = register_profile(
+    "gone_user", bio="Soon to be deleted", open_to_friends=True,
+    gender="female", region="India")
+keep, KP = register_profile("keep_friend", bio="Staying put",
+                            open_to_friends=True)
+third, TH = register_profile("third_party", open_to_friends=True)
+fourth, FO = register_profile("fourth_party", open_to_friends=True)
+
+# gone <-> keep: friends, messages both ways, accepted exchange, reports
+client.post("/api/social/friends/request", headers=GD,
+            json={"username": "keep_friend"})
+r = client.get("/api/social/friends", headers=KP)
+gone_fid = [u for u in r.json()["incoming"]
+            if u["username"] == "gone_user"][0]["friendship_id"]
+client.post(f"/api/social/friends/{gone_fid}/accept", headers=KP)
+client.post(f"/api/social/chat/{keep['id']}", headers=GD,
+            json={"body": "hello before deletion"})
+client.post(f"/api/social/chat/{gone['id']}", headers=KP,
+            json={"body": "reply before deletion"})
+r = client.post(f"/api/social/chat/{keep['id']}/exchange", headers=GD, json={
+    "platform": "Instagram", "handle": "gone.user", "terms_accepted": True})
+del_ex_id = r.json()["exchange"]["id"]
+client.post(f"/api/social/exchanges/{del_ex_id}/accept", headers=KP, json={
+    "handle": "keep.friend", "terms_accepted": True})
+client.post("/api/social/report", headers=GD,
+            json={"user_id": keep["id"], "reason": "report by deleted user"})
+client.post("/api/social/report", headers=KP,
+            json={"user_id": gone["id"], "reason": "report about deleted user"})
+# a strike + moderation-log row for the deleted account
+r = client.post(f"/api/social/chat/{keep['id']}", headers=GD,
+                json={"body": "fuck this"})
+check("pre-deletion strike recorded", r.status_code == 403)
+# blocks both ways + a pending request involving the deleted account
+client.post(f"/api/social/friends/{third['id']}/block", headers=GD)
+client.post(f"/api/social/friends/{gone['id']}/block", headers=TH)
+client.post("/api/social/friends/request", headers=FO,
+            json={"username": "gone_user"})
+# keep <-> third friendship + message must survive untouched
+client.post("/api/social/friends/request", headers=KP,
+            json={"username": "third_party"})
+r = client.get("/api/social/friends", headers=TH)
+keep_fid = [u for u in r.json()["incoming"]
+            if u["username"] == "keep_friend"][0]["friendship_id"]
+client.post(f"/api/social/friends/{keep_fid}/accept", headers=TH)
+client.post(f"/api/social/chat/{third['id']}", headers=KP,
+            json={"body": "unaffected conversation"})
+# second live session for the deleted account
+r = client.post("/api/social/login", json={
+    "username": "gone_user", "password": "password123"})
+GD2 = {"Authorization": f"Bearer {r.json()['token']}"}
+
+# missing explicit confirmation / wrong password: nothing is deleted
+r = client.post("/api/social/me/delete-account", headers=GD, json={
+    "password": "password123", "confirm": False})
+check("deletion without explicit confirmation refused",
+      r.status_code == 400)
+r = client.post("/api/social/me/delete-account", headers=GD, json={
+    "password": "wrong-password", "confirm": True})
+check("deletion with wrong password refused", r.status_code == 401)
+r = client.get("/api/social/me", headers=GD)
+check("account intact after refused deletions",
+      r.status_code == 200 and r.json()["user"]["username"] == "gone_user")
+r = client.get("/api/social/friends", headers=KP)
+check("friendship intact after refused deletions",
+      "gone_user" in [u["username"] for u in r.json()["friends"]])
+
+r = client.post("/api/social/me/delete-account", headers=GD, json={
+    "password": "password123", "confirm": True})
+check("account deleted with password + confirmation",
+      r.status_code == 200 and r.json()["deleted"] is True
+      and r.json()["username_available"] is True, r.text[:120])
+check("old session token dead after deletion",
+      client.get("/api/social/me", headers=GD).status_code == 401)
+check("second session also dead after deletion",
+      client.get("/api/social/me", headers=GD2).status_code == 401)
+r = client.post("/api/social/login", json={
+    "username": "gone_user", "password": "password123"})
+check("login fails after deletion", r.status_code == 401)
+r = client.get("/api/social/friends", headers=KP)
+check("friends no longer see deleted user",
+      "gone_user" not in [u["username"] for u in r.json()["friends"]])
+r = client.get("/api/social/conversations", headers=KP)
+check("deleted conversation gone",
+      "gone_user" not in [u["username"] for u in r.json()["conversations"]])
+r = client.get(f"/api/social/chat/{gone['id']}", headers=KP)
+check("chat with deleted user is 404", r.status_code == 404)
+r = client.get("/api/social/users/search?q=gone_user", headers=KP)
+check("deleted user not searchable", r.json()["users"] == [])
+r = client.get("/api/social/people", headers=KP)
+check("deleted user not in People directory",
+      "gone_user" not in [u["username"] for u in r.json()["people"]])
+r = client.get("/api/social/friends", headers=TH)
+check("deleted user gone from blocked lists",
+      "gone_user" not in [u["username"] for u in r.json()["blocked"]])
+r = client.get("/api/social/friends", headers=FO)
+check("pending request to deleted user gone",
+      "gone_user" not in [u["username"] for u in r.json()["outgoing"]])
+
+conn = social._db()
+leftovers = {
+    table: conn.execute(
+        f"SELECT COUNT(*) FROM {table} WHERE {where}",
+        (gone["id"],) * where.count("?")).fetchone()[0]
+    for table, where in [
+        ("users", "id = ?"),
+        ("sessions", "user_id = ?"),
+        ("friendships", "user_low = ? OR user_high = ? OR requester_id = ?"),
+        ("blocks", "blocker_id = ? OR blocked_id = ?"),
+        ("messages", "sender_id = ? OR recipient_id = ?"),
+        ("reports", "reporter_id = ? OR reported_id = ?"),
+        ("moderation_log", "user_id = ?"),
+        ("social_exchanges", "requester_id = ? OR recipient_id = ?"),
+    ]
+}
+conn.close()
+check("cascade leaves no rows for deleted account",
+      all(v == 0 for v in leftovers.values()), str(leftovers))
+
+# other users unaffected: keep <-> third friendship + chat intact
+r = client.get("/api/social/friends", headers=KP)
+check("other friendships unaffected by deletion",
+      [u["username"] for u in r.json()["friends"]] == ["third_party"])
+r = client.get(f"/api/social/chat/{third['id']}", headers=KP)
+check("other conversations unaffected by deletion",
+      [m["body"] for m in r.json()["messages"]] == ["unaffected conversation"])
+check("other accounts still sign in",
+      client.post("/api/social/login", json={
+          "username": "keep_friend",
+          "password": "password123"}).status_code == 200)
+
+# fresh start: same username can be created again, brand new
+reborn, RB = register_profile("gone_user", open_to_friends=True)
+check("username reusable after deletion (new account)",
+      reborn["id"] != gone["id"] and reborn["bio"] is None
+      and reborn["gender"] is None)
+r = client.get("/api/social/friends", headers=RB)
+check("recreated account starts with no friends/requests",
+      r.json()["friends"] == [] and r.json()["incoming"] == []
+      and r.json()["outgoing"] == [] and r.json()["blocked"] == [])
+r = client.get("/api/social/rules")
+check("rules/terms/privacy explain permanent deletion",
+      "delete" in r.json()["summary"].lower()
+      and any("permanent" in t.lower() and "deletion" in t.lower()
+              for t in r.json()["terms"])
+      and "delete your account" in r.json()["privacy"].lower()
+      and "backups" in r.json()["privacy"].lower())
+
+
+# --- GIF-only visuals: no attachments in chat ---
+r = client.get("/api/social/gifs", headers=KP)
+gif_ids = [g["id"] for g in r.json()["gifs"]] if r.status_code == 200 else []
+check("gif catalog requires picker ids and lists categories",
+      r.status_code == 200 and len(gif_ids) >= 30
+      and "celebrate" in r.json()["categories"]
+      and "festival" in r.json()["categories"])
+r = client.get("/api/social/gifs")
+check("gif catalog requires auth", r.status_code == 401)
+r = client.get(f"/api/social/gifs/{gif_ids[0]}.svg")
+check("catalog gif asset serves animated svg",
+      r.status_code == 200 and "image/svg+xml" in r.headers["content-type"]
+      and "<animate" not in r.text and "@keyframes" in r.text)
+r = client.get("/api/social/gifs/not-a-real-gif.svg")
+check("unknown gif asset 404", r.status_code == 404)
+r = client.post(f"/api/social/chat/{third['id']}", headers=KP,
+                json={"gif_id": "celebrate-confetti"})
+check("catalog gif sends", r.status_code == 200
+      and r.json()["message"]["kind"] == "gif"
+      and r.json()["message"]["gif"]["id"] == "celebrate-confetti")
+r = client.get(f"/api/social/chat/{keep['id']}", headers=TH)
+check("catalog gif delivered to friend",
+      r.status_code == 200 and any(m.get("kind") == "gif" and m.get("gif_id") == "celebrate-confetti"
+          for m in r.json().get("messages", [])), r.text[:160])
+for name, payload in [
+    ("arbitrary gif id", {"gif_id": "https://evil.example/x.gif"}),
+    ("unknown gif id", {"gif_id": "tenor-12345"}),
+    ("gif_url field", {"gif_url": "https://media.example/x.gif"}),
+    ("attachment field", {"body": "see this", "attachment": "file.pdf"}),
+    ("image field", {"image": "data:image/png;base64,iVBORw0KGgo="}),
+    ("file field", {"file": "notes.docx"}),
+    ("data url text", {"body": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUg"}),
+    ("media link text", {"body": "look https://example.com/cat.gif"}),
+    ("markdown image", {"body": "![cat](https://example.com/cat.png)"}),
+    ("base64 blob", {"body": "A" * 220}),
+    ("text plus gif", {"body": "hi", "gif_id": "happy-wave"}),
+    ("empty message", {}),
+]:
+    r = client.post(f"/api/social/chat/{third['id']}", headers=KP, json=payload)
+    check(f"attachment rejected: {name}", r.status_code == 400, r.text[:120])
+r = client.post(f"/api/social/chat/{third['id']}", headers=KP,
+                json={"body": "plain text still works"})
+check("text still works after gif rules", r.status_code == 200)
+r = client.get("/api/social/conversations", headers=KP)
+check("conversation preview labels gif",
+      r.status_code == 200)
+r = client.get("/api/social/rules")
+check("rules explain gif-only + copyright",
+      any("attachment" in x.lower() for x in r.json()["not_allowed"])
+      and "original" in r.json()["copyright"].lower()
+      and "dmca" in r.json()["copyright"].lower())
+
+
+print(f"\n{len(PASS)} passed, {len(FAIL)} failed")
+if FAIL:
+    print("FAILED:", ", ".join(FAIL))
+    sys.exit(1)

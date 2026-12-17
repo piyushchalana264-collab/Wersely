@@ -1,0 +1,145 @@
+// Shared legal copy — used on dedicated pages and inside Friends.
+
+export function RulesSection() {
+  return (
+<section id="community-rules" className="mt-8 scroll-mt-24 rounded-2xl border border-ink/5 bg-white p-5 shadow-card">
+  <h2 className="font-display text-2xl font-semibold tracking-tight">
+    <span className="emoji-sway inline-block" aria-hidden>📜</span> Community Rules
+  </h2>
+  <div className="mt-4 grid gap-6 text-sm leading-relaxed text-ink/65 md:grid-cols-2">
+    <div>
+      <h3 className="font-semibold text-ink">✅ Allowed</h3>
+      <ul className="mt-2 list-disc space-y-1.5 pl-5">
+        <li>Kind chat with accepted friends, from any region — unlimited messages, text + GIFs from the built-in original Wersely GIF picker.</li>
+        <li>A short public bio and being listed in People, only while you choose to be open to add friends (turn it off anytime to hide and stop new requests; existing friends/chat unaffected).</li>
+        <li>Sharing a social handle only through Exchange socials, when both agree.</li>
+        <li>Blocking or reporting anyone, anytime, for any reason.</li>
+        <li>Deleting your account and all its social data permanently,
+          anytime, from your profile — or resetting only this device’s
+          local profile without deleting the account.</li>
+      </ul>
+      <h3 className="mt-5 font-semibold text-ink">🛡️ How moderation works</h3>
+      <p className="mt-2">
+        Messages are checked on the server before delivery. Blocked messages are
+        never stored as chat or delivered. Each blocked attempt is a strike;
+        3 strikes pause chat (1 hour → 24 hours → 7 days). Severe violations
+        pause chat immediately and are flagged for owner review. Automated
+        filtering isn’t perfect — please block &amp; report anything it misses.
+      </p>
+    </div>
+    <div>
+      <h3 className="font-semibold text-ink">🚫 Not allowed</h3>
+      <ul className="mt-2 list-disc space-y-1.5 pl-5">
+        <li>Phone numbers (any country, even spelled out), emails, home addresses,
+          or off-platform contact details in chat.</li>
+        <li>Bank/card/UPI details, OTPs, PINs, passwords, or government ID numbers.</li>
+        <li>Offensive, hateful, sexual, threatening or harassing content.</li>
+        <li>Sexual content involving minors — zero tolerance; may be reported to
+          authorities where required by law.</li>
+        <li>Drugs, weapons, fraud/scams, hacking, fake documents, gambling
+          promotion, extremist praise, or encouraging self-harm.</li>
+        <li>Spam, impersonation (including reserved or look-alike usernames), or re-requesting repeatedly after a decline.</li>
+        <li>Attachments of any kind in chat — no files, images, videos, documents,
+          voice notes, outside GIF/media links, or pasted file data. Only text and
+          built-in picker GIFs.</li>
+        <li>Sharing content you don’t have the rights to use (wallpapers, PDFs, images).</li>
+      </ul>
+    </div>
+  </div>
+</section>
+  );
+}
+
+export function TermsSection() {
+  return (
+<section id="terms" className="mt-4 scroll-mt-24 rounded-2xl border border-ink/5 bg-white p-5 shadow-card">
+  <h2 className="font-display text-2xl font-semibold tracking-tight">
+    <span className="emoji-sway inline-block" aria-hidden>⚖️</span> Terms &amp; Conditions
+  </h2>
+  <ul className="mt-4 list-disc space-y-2 pl-5 text-sm leading-relaxed text-ink/65">
+    <li>Wersely Social is optional and free (username + password only, no email); PDF tools never need a profile. You must be
+      at least 13, or your local minimum age if higher.</li>
+    <li>Your username is selected once and is <strong>permanent</strong> — choose
+      carefully, it can't be changed later. Reserved and look-alike
+      (impersonating) names are refused. All other profile information is
+      asked once at setup and edited only in your profile/settings.</li>
+    <li>You are responsible for what you send and for any interaction that moves
+      off Wersely. To the extent permitted by law, Wersely is not liable for
+      off-platform interactions between users.</li>
+    <li>Exchange socials records both users’ consent, timestamps and terms version.
+      Either person can decline or revoke. Wersely does not verify identity.</li>
+    <li>Only upload wallpapers and files you have the rights to use. Your content
+      stays yours; you give Wersely permission to process it only to provide the tool.</li>
+    <li>Accounts breaking the rules may be muted, suspended or banned, and content
+      removed, without notice where safety requires it.</li>
+    <li>Account deletion is <strong>permanent and cannot be undone</strong>:
+      profile, bio, DP, friends/requests, blocks, chat messages (sent and
+      received), consent exchanges, reports involving your account and
+      moderation strikes are deleted from the live database, friends no
+      longer see you, and your username becomes available again. Anything
+      others already saw (screenshots, handles already exchanged) can’t be
+      recalled. Returning means creating a brand-new profile and one-time
+      setup, like a new person.</li>
+    <li>Terms may change; the version you accepted is recorded. Continuing after a
+      change means you accept the updated terms. These plain-language terms reduce
+      risk but are not a legal guarantee.</li>
+  </ul>
+</section>
+  );
+}
+
+export function PrivacySection() {
+  return (
+<section id="privacy-note" className="mt-4 scroll-mt-24 rounded-2xl border border-ink/5 bg-white p-5 shadow-card">
+  <h2 className="font-display text-2xl font-semibold tracking-tight">
+    <span className="emoji-pulse inline-block" aria-hidden>🔒</span> Privacy note
+  </h2>
+  <ul className="mt-4 list-disc space-y-2 pl-5 text-sm leading-relaxed text-ink/65">
+    <li>PDF documents are processed in temporary folders and deleted; never stored,
+      never used for training.</li>
+    <li>Social data stored: username, hashed password, auto-detected region (used silently for festival greetings, never shown on your profile, People, friends or chat; manual override only in homepage settings), sticker DP, optional bio and open-to-friends status (public only by your choice — shown in People while open; hide anytime), optional rank display toggle, optional gender (only if you choose it; private by default, never exposed in public profile/friends/chat — only your DP sticker shows; used only to choose your character reward pool and starter DP, never for ads, pricing or access; changeable and deletable anytime; “Prefer not to say” is treated equally),
+      friendships, chat messages, reports, moderation categories (not blocked
+      message text), and exchange consent records. Kept until you delete your
+      account (profile → “Delete my account &amp; all data”, password +
+      explicit confirmation; permanent cascade as described in the Terms),
+      the owner removes it, or the database resets (see deployment notes).
+      Deletion removes your data from the live database immediately; copies
+      outside the app — host backups/snapshots if the owner enabled them
+      (until the provider rotates them) and anything other people already
+      saw or screenshot — can’t be recalled by Wersely.</li>
+    <li>Your browser stores your username greeting, mood, stickers/rank, vibe,
+      wallpaper and recent tools locally (localStorage). “Reset this device”
+      clears all of that (and your saved sign-in) without deleting your
+      account; deleting your account clears it too, so your next visit is a
+      brand-new setup.</li>
+    <li>Never share secrets in chat: even “private” chats can be screenshot by the
+      other person. Report anything unsafe.</li>
+  </ul>
+</section>
+  );
+}
+
+export function CopyrightSection() {
+  return (
+<section id="copyright" className="mt-4 scroll-mt-24 rounded-2xl border border-ink/5 bg-white p-5 shadow-card">
+  <h2 className="font-display text-2xl font-semibold tracking-tight">
+    <span className="emoji-pulse inline-block" aria-hidden>©️</span> Copyright &amp; Originality
+  </h2>
+  <ul className="mt-4 list-disc space-y-2 pl-5 text-sm leading-relaxed text-ink/65">
+    <li>Wersely’s built-in content is original: brand, interface, anime
+      characters/stickers, themes, GIFs, greetings, memes and text were
+      created for Wersely. No copyrighted characters, artwork, photos, music
+      or GIFs are included.</li>
+    <li>Open-source libraries and fonts are used under their licences
+      (listed in THIRD_PARTY_NOTICES in the source package). Platform names
+      mentioned for compatibility belong to their owners; no endorsement is implied.</li>
+    <li>Anything you upload (PDFs, images, wallpapers) stays yours and is your
+      responsibility — only upload content you have the rights to use.</li>
+    <li>Believe something here infringes your copyright? Contact the site owner
+      at the copyright/DMCA contact in the README with the work, its location,
+      and your details; it will be reviewed and removed where appropriate.
+      This reduces risk; it is not a legal guarantee.</li>
+  </ul>
+</section>
+  );
+}

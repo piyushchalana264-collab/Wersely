@@ -1,0 +1,12 @@
+node_modules/
+frontend/dist/
+__pycache__/
+*.pyc
+.venv/
+.env
+.env.*
+!.env.example
+data/
+*.db
+*.db-wal
+*.db-shm

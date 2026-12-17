@@ -1,0 +1,1101 @@
+import { lazy, Suspense, useEffect, useId, useMemo, useRef, useState } from 'react';
+import {
+  ArrowRight, Check, ChevronDown, Combine, Crop, Download, FileArchive, FileImage,
+  FileSearch, FileText, Files, Highlighter, ImagePlus, Info, Layers, Loader2, Lock,
+  LockOpen, Minimize2, PenLine, Presentation, RotateCw, ScanText, Scissors, Search,
+  ShieldCheck, Sheet, SquareStack, Stamp, Trash2, Type, UploadCloud,
+  Wrench, X, Hash, Palette, GitCompareArrows, FileSpreadsheet, FileType2, EyeOff,
+} from 'lucide-react';
+import { CATEGORIES, TOOLS, toolById, type Tool } from './tools';
+// Code-split: WebGL shader + sticker gallery load after first paint.
+const WebGLHero = lazy(() => import('./WebGLHero'));
+const CollectionSection = lazy(() =>
+  import('./Collection').then((m) => ({ default: m.CollectionSection })),
+);
+const SocialPage = lazy(() => import('./Social'));
+import FileOrder from './FileOrder';
+import { Avatar, CelebrationOverlay, GreetingPanel, MemeCard, VibeToggle, useProfile } from './PersonalPanel';
+import { celebrateTool, recordMerge } from './personal';
+import { BackgroundStudio, SiteBackground, openBackgroundStudio } from './BackgroundStudio';
+import { CopyrightSection, PrivacySection, RulesSection, TermsSection } from './Legal';
+
+const ICONS: Record<string, React.ComponentType<{ className?: string }>> = {
+  merge: Combine, split: Scissors, organize: Layers, 'remove-pages': Trash2,
+  'extract-pages': Files, rotate: RotateCw, 'page-numbers': Hash, compress: Minimize2,
+  repair: Wrench, 'jpg-to-pdf': FileImage, 'png-to-pdf': FileImage, 'pdf-to-jpg': ImagePlus,
+  'pdf-to-png': ImagePlus, 'word-to-pdf': FileType2, 'excel-to-pdf': FileSpreadsheet,
+  'powerpoint-to-pdf': Presentation, 'pdf-to-word': FileType2, 'pdf-to-excel': Sheet,
+  'pdf-to-powerpoint': Presentation, 'add-text': Type, 'add-image': PenLine,
+  highlight: Highlighter, watermark: Stamp, background: Palette, crop: Crop,
+  protect: Lock, unlock: LockOpen, redact: EyeOff, validate: ShieldCheck,
+  ocr: ScanText, compare: GitCompareArrows, metadata: FileSearch, info: Info,
+};
+
+function fmtSize(n?: number) {
+  if (n === undefined || n === null) return '';
+  if (n < 1024) return `${n} B`;
+  if (n < 1024 ** 2) return `${(n / 1024).toFixed(1)} KB`;
+  return `${(n / 1024 ** 2).toFixed(2)} MB`;
+}
+
+export type Route =
+  | { page: 'home' } | { page: 'tools' } | { page: 'tool'; id: string }
+  | { page: 'friends' } | { page: 'characters' } | { page: 'pricing' }
+  | { page: 'about' } | { page: 'coming-soon' } | { page: 'terms' }
+  | { page: 'privacy' } | { page: 'rules' } | { page: 'not-found' };
+
+const LEGACY: Record<string, string> = {
+  '#tools': '#/tools', '#collection': '#/characters', '#why': '#/about', '#/why': '#/about',
+  '#different': '#/about', '#privacy': '#/privacy', '#pricing': '#/pricing',
+  '#coming-soon': '#/coming-soon', '#faq': '#/about',
+};
+
+export function parseRoute(hash: string): Route {
+  const h = LEGACY[hash] || hash;
+  if (h === '' || h === '#' || h === '#/') return { page: 'home' };
+  const tool = h.match(/^#\/tool\/([\w-]+)$/);
+  if (tool) return { page: 'tool', id: tool[1] };
+  const simple: Record<string, Route['page']> = {
+    '#/tools': 'tools', '#/friends': 'friends', '#/characters': 'characters',
+    '#/pricing': 'pricing', '#/about': 'about', '#/coming-soon': 'coming-soon',
+    '#/terms': 'terms', '#/privacy': 'privacy', '#/rules': 'rules',
+  };
+  const page = simple[h];
+  return page ? ({ page } as Route) : { page: 'not-found' };
+}
+
+const TITLES: Record<string, string> = {
+  home: 'Wersely — Your Documents. Perfectly Handled.',
+  tools: 'All PDF Tools · Wersely', friends: 'Friends & Chat · Wersely',
+  characters: 'Anime Characters · Wersely', pricing: 'Pricing · Wersely',
+  about: 'What Wersely Offers · Wersely', 'coming-soon': 'Coming Soon · Wersely',
+  terms: 'Terms & Conditions · Wersely', privacy: 'Privacy · Wersely',
+  rules: 'Community Rules · Wersely', 'not-found': 'Page not found · Wersely',
+};
+
+function useHashRoute(): Route {
+  const [hash, setHash] = useState(window.location.hash);
+  const positions = useRef<Record<string, number>>({});
+  const current = useRef(window.location.hash);
+  const restoring = useRef(false);
+  useEffect(() => {
+    if ('scrollRestoration' in window.history) window.history.scrollRestoration = 'manual';
+    const sync = (restoreScroll: boolean) => {
+      positions.current[current.current] = window.scrollY;
+      const next = window.location.hash;
+      current.current = next;
+      setHash(next);
+      // Fresh nav click: always land at the top so the new page visibly
+      // "comes up". Back/forward (popstate): restore where they left off.
+      const top = restoreScroll ? (positions.current[next] ?? 0) : 0;
+      requestAnimationFrame(() => window.scrollTo({ top, behavior: 'instant' as ScrollBehavior }));
+    };
+    const onHash = () => { sync(restoring.current); restoring.current = false; };
+    const onPop = () => { restoring.current = true; sync(true); restoring.current = false; };
+    // Fallback sync: if a hashchange is ever missed (embedded webviews,
+    // same-tab hash edits), re-read the hash when the tab regains focus.
+    const onFocus = () => {
+      if (window.location.hash !== current.current) sync(false);
+    };
+    window.addEventListener('hashchange', onHash);
+    window.addEventListener('popstate', onPop);
+    window.addEventListener('focus', onFocus);
+    document.addEventListener('visibilitychange', onFocus);
+    return () => {
+      window.removeEventListener('hashchange', onHash);
+      window.removeEventListener('popstate', onPop);
+      window.removeEventListener('focus', onFocus);
+      document.removeEventListener('visibilitychange', onFocus);
+    };
+  }, []);
+  const route = parseRoute(hash);
+  useEffect(() => {
+    document.title = route.page === 'tool'
+      ? `${toolById(route.id)?.name || 'Tool'} · Wersely`
+      : TITLES[route.page];
+  }, [route.page, route.page === 'tool' ? route.id : '']);
+  return route;
+}
+
+function Breadcrumbs({ trail }: { trail: [string, string?][] }) {
+  return (
+    <nav aria-label="Breadcrumb" className="flex flex-wrap items-center gap-1.5 text-[13px] text-ink/50">
+      {trail.map(([label, href], i) => (
+        <span key={label} className="flex items-center gap-1.5">
+          {i > 0 && <span aria-hidden className="text-ink/30">/</span>}
+          {href
+            ? <a href={href} className="font-medium hover:text-accent hover:underline">{label}</a>
+            : <span aria-current="page" className="font-semibold text-ink">{label}</span>}
+        </span>
+      ))}
+    </nav>
+  );
+}
+
+function PageShell({ title, sub, trail, children, wide = false }: {
+  title: string; sub?: string; trail: [string, string?][];
+  children: React.ReactNode; wide?: boolean;
+}) {
+  return (
+    <main className={`page-in mx-auto px-4 py-6 sm:px-5 sm:py-8 ${wide ? 'max-w-6xl' : 'max-w-3xl'}`}>
+      <Breadcrumbs trail={trail} />
+      <h1 className="mt-3 font-display text-3xl font-semibold tracking-tight sm:text-4xl">{title}</h1>
+      {sub && <p className="mt-2 max-w-2xl leading-relaxed text-ink/60">{sub}</p>}
+      {children}
+    </main>
+  );
+}
+
+function Logo() {
+  return (
+    <a href="#/" className="flex items-center gap-2.5" aria-label="Wersely home">
+      <span className="grid h-9 w-9 place-items-center rounded-xl bg-ink text-paper shadow-card">
+        <svg viewBox="0 0 64 64" className="h-6 w-6" aria-hidden><path d="M6 12 L18 54 L32 27 L46 54 L58 12 L48 12 L41 36 L32 16 L23 36 L16 12 Z" fill="currentColor" /><circle cx="54" cy="54" r="5" fill="#C9A227" /></svg>
+      </span>
+      <span className="font-display text-[22px] font-semibold tracking-tight">Wersely</span>
+    </a>
+  );
+}
+
+const NAV_LINKS: [string, string, Route['page'][]][] = [
+  ['Home', '#/', ['home']],
+  ['Tools', '#/tools', ['tools', 'tool']],
+  ['Characters', '#/characters', ['characters']],
+  ['Friends', '#/friends', ['friends']],
+  ['Why Wersely', '#/about', ['about', 'coming-soon']],
+  ['Pricing', '#/pricing', ['pricing']],
+];
+
+/** Nav clicks are real anchors (href="#/..."), and this handler makes
+ *  navigation explicit so a click can never feel dead: same-page clicks
+ *  scroll to top, other clicks set the hash (firing hashchange). */
+function goNav(href: string) {
+  return (e: React.MouseEvent) => {
+    if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return; // new-tab etc.
+    e.preventDefault();
+    if (window.location.hash === href || (href === '#/' && !window.location.hash)) {
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    } else {
+      window.location.hash = href;
+    }
+  };
+}
+
+function Nav({ route }: { route: Route }) {
+  const profile = useProfile();
+  const [open, setOpen] = useState(false);
+  useEffect(() => { setOpen(false); }, [route.page]);
+  const linkCls = (pages: Route['page'][]) =>
+    `inline-flex min-h-[44px] cursor-pointer items-center rounded-full px-3 py-2 transition hover:bg-ink/5 hover:text-ink ${pages.includes(route.page) ? 'bg-ink text-paper hover:bg-ink hover:text-paper' : ''}`;
+  return (
+    <header className="safe-top sticky top-0 z-40 border-b border-ink/10 bg-paper/90 backdrop-blur-md">
+      <div className="mx-auto flex h-14 max-w-6xl items-center justify-between gap-2 px-4 sm:px-5">
+        <Logo />
+        <nav aria-label="Main" className="hidden items-center gap-1 text-sm font-medium text-ink/70 lg:flex">
+          {NAV_LINKS.map(([label, href, pages]) => (
+            <a key={href} href={href} onClick={goNav(href)} aria-current={pages.includes(route.page) ? 'page' : undefined} className={linkCls(pages)}>{label}</a>
+          ))}
+        </nav>
+        <div className="flex items-center gap-2 sm:gap-3">
+          <button type="button" onClick={openBackgroundStudio}
+            className="hidden min-h-[44px] items-center gap-1.5 rounded-full border border-ink/10 bg-white px-3.5 py-1.5 text-xs font-semibold shadow-card transition hover:border-accent hover:text-accent active:scale-95 md:inline-flex"
+            title="Change wallpaper / background">
+            <span className="emoji-float inline-block" aria-hidden>🎨</span> Wallpaper
+          </button>
+          <span className="hidden xl:inline-flex"><VibeToggle profile={profile} /></span>
+          {(profile.username || profile.dpStickerId) && (
+            <a href="#/characters" className="hidden items-center gap-2 rounded-full border border-ink/10 bg-white py-1 pl-1 pr-3 text-sm font-semibold shadow-card transition hover:border-accent sm:inline-flex" title="Your characters">
+              <Avatar profile={profile} size="h-7 w-7" />
+              <span className="max-w-[110px] truncate">{profile.username || 'Collector'}</span>
+            </a>
+          )}
+          <a href="#/tools" className="hidden rounded-lg bg-ink px-4 py-2 text-sm font-semibold text-paper shadow-card transition hover:bg-accent active:scale-[0.98] sm:block">
+            Start Processing
+          </a>
+          <button type="button" aria-expanded={open} aria-label={open ? 'Close menu' : 'Open menu'}
+            onClick={() => setOpen((v) => !v)}
+            className="grid min-h-[44px] min-w-[44px] place-items-center rounded-lg border border-ink/10 bg-white text-lg shadow-card lg:hidden">
+            {open ? '✕' : '☰'}
+          </button>
+        </div>
+      </div>
+      {open && (
+        <nav aria-label="Mobile" className="border-t border-ink/10 bg-paper px-4 pb-4 pt-2 lg:hidden">
+          <ul className="grid grid-cols-2 gap-1.5 text-sm font-medium">
+            {NAV_LINKS.map(([label, href, pages]) => (
+              <li key={href}>
+                <a href={href} onClick={goNav(href)} aria-current={pages.includes(route.page) ? 'page' : undefined}
+                  className={`flex min-h-[44px] items-center rounded-xl px-3.5 ${pages.includes(route.page) ? 'bg-ink text-paper' : 'bg-white text-ink/75 shadow-card'}`}>
+                  {label}
+                </a>
+              </li>
+            ))}
+          </ul>
+          <div className="mt-3 flex flex-wrap items-center gap-2">
+            <button type="button" onClick={openBackgroundStudio}
+              className="inline-flex min-h-[44px] items-center gap-1.5 rounded-full border border-ink/10 bg-white px-3.5 text-xs font-semibold shadow-card">
+              <span className="emoji-float inline-block" aria-hidden>🎨</span> Wallpaper
+            </button>
+            <VibeToggle profile={profile} />
+            <a href="#/coming-soon" className="inline-flex min-h-[44px] items-center rounded-full bg-white px-3.5 text-xs font-semibold shadow-card">Coming soon</a>
+          </div>
+        </nav>
+      )}
+    </header>
+  );
+}
+
+function Footer() {
+  return (
+    <footer className="safe-bottom border-t border-ink/5 bg-white">
+      <div className="mx-auto max-w-6xl px-4 py-8 sm:px-5">
+        <div className="flex flex-col justify-between gap-8 md:flex-row">
+          <div>
+            <Logo />
+            <p className="mt-3 max-w-xs text-sm text-ink/55">
+              A calm, private workspace for the documents that matter. No account needed for tools — Friends & Chat is optional.
+            </p>
+          </div>
+          <div className="grid grid-cols-2 gap-10 text-sm sm:grid-cols-3">
+            <div>
+              <p className="font-semibold">Wersely</p>
+              <ul className="mt-3 space-y-2 text-ink/55">
+                <li><a className="hover:text-accent" href="#/tools">All tools</a></li>
+                <li><a className="hover:text-accent" href="#/characters">Characters</a></li>
+                <li><a className="hover:text-accent" href="#/friends">Friends &amp; Chat</a></li>
+                <li><a className="hover:text-accent" href="#/pricing">Pricing</a></li>
+                <li><a className="hover:text-accent" href="#/about">Why Wersely</a></li>
+                <li><a className="hover:text-accent" href="#/coming-soon">Coming soon</a></li>
+              </ul>
+            </div>
+            {CATEGORIES.slice(0, 2).map((c) => (
+              <div key={c}>
+                <p className="font-semibold">{c}</p>
+                <ul className="mt-3 space-y-2 text-ink/55">
+                  {TOOLS.filter((t) => t.category === c).slice(0, 4).map((t) => (
+                    <li key={t.id}><a className="hover:text-accent" href={`#/tool/${t.id}`}>{t.name}</a></li>
+                  ))}
+                </ul>
+              </div>
+            ))}
+          </div>
+        </div>
+        <div className="mt-8 border-t border-ink/5 pt-4 text-center">
+          <p className="text-sm text-ink/50">© {new Date().getFullYear()} Wersely. All rights reserved.</p>
+          <p className="mt-2 text-xs text-ink/45">
+            <a href="#/rules" className="hover:text-accent hover:underline">Community Rules</a>
+            {' · '}<a href="#/terms" className="hover:text-accent hover:underline">Terms &amp; Conditions</a>
+            {' · '}<a href="#/privacy" className="hover:text-accent hover:underline">Privacy</a>
+            {' · '}<a href="#/friends" className="hover:text-accent hover:underline">Friends &amp; Chat safety</a>
+          </p>
+          <p className="mt-3 text-sm font-medium tracking-wide text-ink/70">
+            Made with <span className="heart" role="img" aria-label="love">❤️</span>
+          </p>
+        </div>
+      </div>
+    </footer>
+  );
+}
+
+function ToolCard({ tool, index }: { tool: Tool; index?: number }) {
+  const Icon = ICONS[tool.id] || FileText;
+  return (
+    <a
+      href={`#/tool/${tool.id}`}
+      className="tool-card group relative cursor-pointer overflow-hidden rounded-xl border border-ink/10 bg-white p-4 transition duration-200 hover:-translate-y-0.5 hover:border-ink/25 hover:shadow-lift focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+    >
+      <span aria-hidden className="absolute inset-x-0 top-0 h-[2px] origin-left scale-x-0 bg-gradient-to-r from-accent via-accent to-gold transition-transform duration-300 group-hover:scale-x-100" />
+      <div className="flex items-start justify-between">
+        <span className="grid h-10 w-10 place-items-center rounded-lg border border-ink/10 bg-paper text-ink transition group-hover:border-accent group-hover:bg-accent group-hover:text-white">
+          <Icon className="h-5 w-5" />
+        </span>
+        {index !== undefined && (
+          <span className="font-mono text-[11px] tabular-nums tracking-widest text-ink/30">
+            {String(index + 1).padStart(2, '0')}
+          </span>
+        )}
+      </div>
+      <h3 className="mt-3 text-[15px] font-semibold tracking-tight">{tool.name}</h3>
+      <p className="mt-1 text-[13px] leading-snug text-ink/55">{tool.blurb}</p>
+      <span className="mt-3 inline-flex items-center gap-1.5 text-[13px] font-semibold text-accent">
+        Open tool
+        <ArrowRight className="h-4 w-4 transition-transform duration-200 group-hover:translate-x-1" />
+      </span>
+    </a>
+  );
+}
+
+function SectionHeading({ index, title, sub }: { index: string; title: string; sub?: string }) {
+  return (
+    <div>
+      <p className="flex items-center gap-3 font-mono text-[11px] font-semibold uppercase tracking-[0.22em] text-ink/40">
+        <span className="text-gold">{index}</span>
+        <span aria-hidden className="h-px w-10 bg-ink/20" />
+        {title}
+      </p>
+      {sub && <p className="mt-3 max-w-xl text-ink/55">{sub}</p>}
+    </div>
+  );
+}
+
+const FAQS = [
+  ['Do I need an account?', 'No. Every core tool works without registration. Upload, process, download — done.'],
+  ['What happens to my files?', 'Files are processed in a private temporary folder and deleted automatically. Download links work once and expire within minutes. Your documents are never used for training and never kept as an archive.'],
+  ['Is the free plan really free?', 'Yes — merging, splitting, organizing, basic compression and image conversion are free, with no forced watermark on your output.'],
+  ['How accurate is PDF to Word?', 'It is an honest text-based extraction: words and page breaks are preserved, but exact layout and styling are not. We label it that way instead of pretending otherwise.'],
+  ['Is Wersely Social safe?', 'Creating a free Social profile is optional (username + password, no email; add a bio and stay open to add friends only if you want). Chat is friends-only after a request is accepted, with unlimited messages. Offensive content, phone numbers (any region), emails, bank/OTP/ID details and illegal activity are blocked on the server before delivery, with strikes and mutes for repeat violations. Social handles can be exchanged only when both people consent. Automated filtering is not perfect, so block and report are always available.'],
+  ['Can I use my own wallpaper?', 'Yes — Background Studio offers the Aurora and Ink Flow themes, and lets you add your own wallpaper. Only upload wallpapers and files you have the rights to use.'],
+  ['Which conversions need extra engines?', 'Word/Excel/PowerPoint to PDF uses LibreOffice on the server, and OCR uses OCRmyPDF/Tesseract. If an engine is not installed on a deployment, the tool says so clearly instead of faking a result.'],
+];
+
+/** Smooth FAQ accordion — tap a question, answer pulls open like premium sites. */
+function FaqSection() {
+  const [open, setOpen] = useState<number | null>(0);
+  const baseId = useId().replace(/[^a-zA-Z0-9]/g, '');
+  return (
+    <section id="faq" className="mx-auto max-w-3xl scroll-mt-20 px-4 pb-12 sm:px-5">
+      <h2 className="text-center font-display text-3xl font-semibold tracking-tight">Frequently asked questions</h2>
+      <p className="mt-2 text-center text-sm text-ink/50">Tap a question to open it.</p>
+      <div className="mt-6 divide-y divide-ink/5 overflow-hidden rounded-3xl border border-ink/5 bg-white shadow-card">
+        {FAQS.map(([q, a], i) => {
+          const isOpen = open === i;
+          const panelId = `faq-${baseId}-${i}`;
+          return (
+            <div key={q}>
+              <h3>
+                <button
+                  type="button"
+                  aria-expanded={isOpen}
+                  aria-controls={panelId}
+                  onClick={() => setOpen(isOpen ? null : i)}
+                  className={`flex min-h-[52px] w-full cursor-pointer items-center justify-between gap-3 px-4 py-3.5 text-left font-semibold transition-colors hover:bg-paper focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent sm:px-5 ${isOpen ? 'text-accent' : ''}`}
+                >
+                  <span>{q}</span>
+                  <span aria-hidden className={`grid h-7 w-7 shrink-0 place-items-center rounded-full transition-all duration-300 ${isOpen ? 'rotate-180 bg-accent text-white' : 'bg-ink/5 text-ink/45'}`}>
+                    <ChevronDown className="h-4 w-4" />
+                  </span>
+                </button>
+              </h3>
+              <div
+                id={panelId}
+                role="region"
+                aria-hidden={!isOpen}
+                className="grid transition-[grid-template-rows] duration-300 ease-out"
+                style={{ gridTemplateRows: isOpen ? '1fr' : '0fr' }}
+              >
+                <div className="overflow-hidden">
+                  <p className={`px-4 pb-4 text-sm leading-relaxed text-ink/60 transition-opacity duration-300 sm:px-5 ${isOpen ? 'opacity-100' : 'opacity-0'}`}>{a}</p>
+                </div>
+              </div>
+            </div>
+          );
+        })}
+      </div>
+    </section>
+  );
+}
+
+function Home() {
+  const [drag, setDrag] = useState(false);
+  const fileRef = useRef<HTMLInputElement>(null);
+  const recent: { tool: string; at: string }[] = useMemo(() => {
+    try { return JSON.parse(localStorage.getItem('wersely-recent') || '[]'); } catch { return []; }
+  }, []);
+  const onDropFiles = (files: FileList | null) => {
+    if (!files?.length) return;
+    const first = files[0];
+    const ext = first.name.split('.').pop()?.toLowerCase();
+    if (ext === 'jpg' || ext === 'jpeg') window.location.hash = '#/tool/jpg-to-pdf';
+    else if (ext === 'png') window.location.hash = '#/tool/png-to-pdf';
+    else if (['docx', 'doc'].includes(ext || '')) window.location.hash = '#/tool/word-to-pdf';
+    else if (['xlsx', 'xls'].includes(ext || '')) window.location.hash = '#/tool/excel-to-pdf';
+    else if (['pptx', 'ppt'].includes(ext || '')) window.location.hash = '#/tool/powerpoint-to-pdf';
+    else window.location.hash = files.length > 1 ? '#/tool/merge' : '#/tool/compress';
+  };
+
+  return (
+    <main>
+      {/* Hero — WebGL ink-flow shader */}
+      <section className="relative overflow-hidden bg-ink text-paper">
+        <div aria-hidden className="pointer-events-none absolute inset-0 bg-[radial-gradient(70%_90%_at_78%_10%,rgba(193,95,60,0.38),transparent_60%),radial-gradient(50%_60%_at_12%_90%,rgba(201,162,39,0.22),transparent_60%),linear-gradient(160deg,#211812,#14100D_65%)]" />
+        <Suspense fallback={null}><WebGLHero className="pointer-events-none absolute inset-0 h-full w-full" /></Suspense>
+        <div aria-hidden className="pointer-events-none absolute inset-x-0 bottom-0 h-24 bg-gradient-to-t from-ink/70 to-transparent" />
+        <div className="relative z-10 mx-auto grid max-w-6xl gap-6 px-4 pb-10 pt-10 sm:px-5 sm:pt-14 lg:grid-cols-[1.05fr_0.95fr] lg:items-center">
+          <div>
+            <p className="flex items-center gap-3 font-mono text-[11px] font-semibold uppercase tracking-[0.24em] text-paper/60">
+              <span aria-hidden className="h-px w-10 bg-gold" />
+              Privacy-first · No account needed
+            </p>
+            <h1 className="mt-4 font-display text-4xl font-semibold leading-[1.05] tracking-tight sm:text-6xl">
+              Your Documents.
+              <br />
+              <span className="italic text-paper/90">Perfectly</span>{' '}
+              <span className="bg-gradient-to-r from-[#E8B48C] via-paper to-gold bg-clip-text text-transparent">Handled.</span>
+            </h1>
+            <p className="mt-4 max-w-md text-base leading-relaxed text-paper/65">
+              Everything you need to merge, compress, convert, organize, and manage PDFs. One simple workspace.
+            </p>
+            <div className="mt-9 flex flex-wrap gap-3">
+              <a href="#/tools" className="rounded-lg bg-paper px-6 py-3 font-semibold text-ink transition hover:bg-white active:scale-[0.98]">Explore PDF Tools</a>
+              <a href="#/tool/merge" className="rounded-lg border border-paper/25 px-6 py-3 font-semibold text-paper backdrop-blur transition hover:border-paper/60 hover:bg-paper/10 active:scale-[0.98]">Start Processing</a>
+            </div>
+            <dl className="mt-7 flex flex-wrap gap-5 border-t border-paper/15 pt-4 sm:gap-8">
+              {[[String(TOOLS.length), 'working tools'], ['0', 'accounts needed'], ['1×', 'one-time downloads']].map(([n, label]) => (
+                <div key={label}>
+                  <dt className="sr-only">{label}</dt>
+                  <dd className="font-display text-3xl font-semibold tabular-nums">{n}</dd>
+                  <dd className="mt-1 text-xs uppercase tracking-widest text-paper/45">{label}</dd>
+                </div>
+              ))}
+            </dl>
+          </div>
+
+          <GreetingPanel />
+        </div>
+      </section>
+
+      {/* Drop zone + meme of the day */}
+      <section className="mx-auto grid max-w-6xl gap-3 px-4 pt-6 sm:px-5 lg:grid-cols-[0.9fr_1.1fr]">
+        <div
+          role="button" tabIndex={0}
+          aria-label="Drop a file to start"
+          onClick={() => fileRef.current?.click()}
+          onKeyDown={(e) => e.key === 'Enter' && fileRef.current?.click()}
+          onDragOver={(e) => { e.preventDefault(); setDrag(true); }}
+          onDragLeave={() => setDrag(false)}
+          onDrop={(e) => { e.preventDefault(); setDrag(false); onDropFiles(e.dataTransfer.files); }}
+          className={`cursor-pointer rounded-3xl border-2 border-dashed bg-white p-5 shadow-card transition duration-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent ${drag ? 'border-accent bg-accent-soft/60' : 'border-ink/15 hover:border-accent/50'}`}
+        >
+          <div className="flex items-center justify-between">
+            <UploadCloud className="h-8 w-8 text-accent" />
+            <span className="font-mono text-[11px] uppercase tracking-[0.2em] text-ink/40">Drop to begin</span>
+          </div>
+          <p className="mt-4 font-display text-2xl font-semibold tracking-tight">Drop a PDF, image or Office file</p>
+          <p className="mt-1 text-[13px] leading-snug text-ink/55">
+            We will take you to the right tool. Files are processed privately and deleted after download.
+          </p>
+          <span className="mt-5 inline-flex items-center gap-2 rounded-full bg-ink px-5 py-2.5 text-sm font-semibold text-paper">
+            Choose files <ArrowRight className="h-4 w-4" />
+          </span>
+          <input ref={fileRef} type="file" multiple className="hidden" onChange={(e) => onDropFiles(e.target.files)} />
+          {recent.length > 0 && (
+            <p className="mt-4 text-xs text-ink/45">
+              Recent activity (stored only in your browser):{' '}
+              {recent.slice(0, 3).map((r) => toolById(r.tool)?.name || r.tool).join(' · ')}
+            </p>
+          )}
+        </div>
+        <MemeCard />
+      </section>
+
+      {/* Popular */}
+      <section className="mx-auto max-w-6xl px-4 py-6 sm:px-5">
+        <SectionHeading index="01" title="Popular tools" />
+        <div className="mt-7 grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+          {TOOLS.filter((t) => t.popular).slice(0, 8).map((t, i) => <ToolCard key={t.id} tool={t} index={i} />)}
+        </div>
+      </section>
+
+      {/* What Wersely offers */}
+      <section className="mx-auto max-w-6xl px-4 py-6 sm:px-5">
+        <SectionHeading index="02" title="What Wersely offers"
+          sub="Real PDF tools, a private-by-design workspace, and a little joy — free to start, no account needed." />
+        <div className="mt-5 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+          {[
+            ['🧰', `${TOOLS.length} working PDF tools`, 'Organize, compress, convert, edit, secure, OCR, compare — each tool really processes your file.', '#/tools', 'Browse tools'],
+            ['🔒', 'Privacy by architecture', 'Temporary processing, auto-delete, one-time download links. Documents are never kept or trained on.', '#/privacy', 'How privacy works'],
+            ['🎴', 'Characters & ranks', 'Every 2 merges earns an original anime character for your collection and DP.', '#/characters', 'Meet the characters'],
+            ['🤝', 'Friends, safely', 'Optional free Social profile, unlimited friends-only chat, GIFs only, personal-data blocking.', '#/friends', 'Open Friends'],
+          ].map(([emoji, name, blurb, href, cta]) => (
+            <a key={name} href={href} className="group rounded-2xl border border-ink/5 bg-white p-4 shadow-card transition duration-200 hover:-translate-y-0.5 hover:border-ink/20 hover:shadow-lift focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent">
+              <p className="text-2xl" aria-hidden><span className="emoji-float inline-block">{emoji}</span></p>
+              <h3 className="mt-2 font-semibold tracking-tight">{name}</h3>
+              <p className="mt-1 text-[13px] leading-snug text-ink/55">{blurb}</p>
+              <span className="mt-3 inline-flex items-center gap-1.5 text-[13px] font-semibold text-accent">{cta}<ArrowRight className="h-4 w-4 transition-transform group-hover:translate-x-1" /></span>
+            </a>
+          ))}
+        </div>
+      </section>
+
+      {/* Why different — short */}
+      <section className="border-y border-ink/5 bg-white">
+        <div className="mx-auto grid max-w-6xl items-center gap-5 px-4 py-8 sm:px-5 md:grid-cols-[1fr_auto]">
+          <div>
+            <h2 className="font-display text-2xl font-semibold tracking-tight sm:text-3xl">Serious PDF power, with a heartbeat</h2>
+            <p className="mt-2 max-w-2xl leading-relaxed text-ink/60">
+              Drag-to-reorder merge, living Aurora and Ink Flow WebGL themes with your own wallpapers, short daily
+              greetings, festival wishes for your region, mood check-ins, corporate memes and safe social —
+              corporate calm or Gen Z energy, your choice.
+            </p>
+          </div>
+          <a href="#/about" className="inline-flex min-h-[44px] items-center gap-2 rounded-full bg-ink px-5 py-2.5 text-sm font-semibold text-paper transition hover:bg-accent active:scale-95">
+            Why Wersely is different <ArrowRight className="h-4 w-4" />
+          </a>
+        </div>
+      </section>
+
+      {/* Coming soon teaser */}
+      <section className="mx-auto max-w-6xl px-4 py-6 sm:px-5">
+        <div className="flex flex-wrap items-end justify-between gap-3">
+          <SectionHeading index="03" title="Coming soon" sub="An honest roadmap — no fake buttons." />
+          <a href="#/coming-soon" className="inline-flex min-h-[44px] items-center gap-1.5 text-sm font-semibold text-accent hover:underline">
+            See the roadmap <ArrowRight className="h-4 w-4" />
+          </a>
+        </div>
+        <div className="mt-5 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+          {[['📱','Mobile apps'],['👥','Team workspaces'],['☁️','Cloud import'],['✍️','E-signatures']].map(([emoji,name]) => (
+            <a key={name} href="#/coming-soon" className="relative rounded-2xl border border-dashed border-ink/15 bg-white/80 p-4 shadow-card transition hover:border-accent/50">
+              <span className="absolute right-3 top-3 rounded-full bg-accent-soft px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider text-accent">Soon</span>
+              <p className="text-2xl" aria-hidden><span className="emoji-float inline-block">{emoji}</span></p>
+              <h3 className="mt-2 font-semibold tracking-tight">{name}</h3>
+            </a>
+          ))}
+        </div>
+      </section>
+
+      <FaqSection />
+    </main>
+  );
+}
+
+
+function ToolsPage() {
+  const [query, setQuery] = useState('');
+  const [cat, setCat] = useState<string>('All');
+  const filtered = TOOLS.filter((t) =>
+    (cat === 'All' || t.category === cat) &&
+    (!query || `${t.name} ${t.blurb} ${t.category}`.toLowerCase().includes(query.toLowerCase())));
+  return (
+    <PageShell wide trail={[['Home', '#/'], ['Tools']]} title="All PDF tools"
+      sub={`${TOOLS.length} working tools — each one really processes your file. Free to start, no account, no forced watermark.`}>
+      <div className="mt-5 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+        <div className="flex flex-wrap gap-1.5" role="group" aria-label="Filter by category">
+          {['All', ...CATEGORIES].map((c) => (
+            <button key={c} type="button" aria-pressed={cat === c} onClick={() => setCat(c)}
+              className={`min-h-[44px] rounded-full px-3.5 py-2 text-[13px] font-semibold transition active:scale-95 ${cat === c ? 'bg-ink text-paper' : 'border border-ink/10 bg-white text-ink/65 shadow-card hover:border-accent hover:text-accent'}`}>
+              {c}
+            </button>
+          ))}
+        </div>
+        <label className="relative w-full sm:w-auto">
+          <span className="sr-only">Search tools</span>
+          <Search className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-ink/35" />
+          <input value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Search tools…"
+            className="w-full rounded-full border border-ink/10 bg-white py-2.5 pl-10 pr-4 text-sm shadow-card outline-none focus:border-accent sm:w-72" />
+        </label>
+      </div>
+      {/* Directory */}
+      <div className="mt-6">
+        {CATEGORIES.map((cat) => {
+          const tools = filtered.filter((t) => t.category === cat);
+          if (!tools.length) return null;
+          return (
+            <div key={cat} className="mt-7">
+              <h3 className="text-xs font-bold uppercase tracking-[0.18em] text-ink/40">{cat}</h3>
+              <div className="mt-5 grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+                {tools.map((t, i) => <ToolCard key={t.id} tool={t} index={i} />)}
+              </div>
+            </div>
+          );
+        })}
+        {filtered.length === 0 && <p className="mt-10 text-center text-ink/50">No tools match “{query}”.</p>}
+      </div>
+
+      {filtered.length === 0 && (
+        <div className="mt-10 rounded-2xl border border-dashed border-ink/15 bg-white p-8 text-center">
+          <p className="text-3xl" aria-hidden><span className="emoji-wobble inline-block">🔍</span></p>
+          <p className="mt-2 font-semibold">No tools match “{query}”</p>
+          <p className="mt-1 text-sm text-ink/55">Try a shorter word, or browse every category.</p>
+          <button type="button" onClick={() => { setQuery(''); setCat('All'); }}
+            className="mt-4 min-h-[44px] rounded-full bg-ink px-5 py-2.5 text-sm font-semibold text-paper transition hover:bg-accent active:scale-95">
+            Clear search
+          </button>
+        </div>
+      )}
+    </PageShell>
+  );
+}
+
+function CharactersPage() {
+  return (
+    <main className="page-in">
+      <div className="mx-auto max-w-6xl px-4 pt-6 sm:px-5">
+        <Breadcrumbs trail={[['Home', '#/'], ['Characters']]} />
+      </div>
+      <Suspense fallback={<p className="mx-auto max-w-6xl px-5 py-16 text-center text-ink/55">Loading characters…</p>}>
+        <CollectionSection />
+      </Suspense>
+    </main>
+  );
+}
+
+function PricingPage() {
+  return (
+    <main className="page-in">
+      <div className="mx-auto max-w-6xl px-4 pt-6 sm:px-5">
+        <Breadcrumbs trail={[['Home', '#/'], ['Pricing']]} />
+      </div>
+      {/* Pricing */}
+      <section id="pricing" className="mx-auto max-w-6xl scroll-mt-20 px-4 pb-10 sm:px-5">
+        <h2 className="text-center font-display text-3xl font-semibold tracking-tight">Simple, honest pricing</h2>
+        <p className="mt-3 text-center text-ink/55">The free tier is genuinely useful. Paid plans are coming soon — no fake checkout today.</p>
+        <div className="mt-6 grid gap-3 md:grid-cols-3">
+          {[
+            { name: 'Free', price: '$0', cta: 'Start free', features: ['Merge, split & organize PDFs', 'Basic compression', 'JPG ⇄ PDF conversion', 'Page organizer tools', 'No forced watermark'] },
+            { name: 'Pro', price: 'Soon', cta: 'Coming soon', features: ['Higher file-size limits', 'Batch processing', 'Advanced compression', 'OCR & advanced editing', 'Faster processing queue'] },
+            { name: 'Business', price: 'Soon', cta: 'Coming soon', features: ['Higher usage limits', 'Team accounts', 'Centralized billing', 'Priority processing', 'Business controls'] },
+          ].map((plan, i) => (
+            <div key={plan.name} className={`rounded-2xl border p-5 shadow-card ${i === 1 ? 'border-accent/30 bg-accent-soft/40' : 'border-ink/5 bg-white'}`}>
+              <p className="font-semibold">{plan.name}</p>
+              <p className="mt-2 font-display text-3xl font-semibold">{plan.price}{plan.price === '$0' && <span className="text-base font-normal text-ink/45"> / forever</span>}</p>
+              <ul className="mt-6 space-y-2.5 text-sm text-ink/65">
+                {plan.features.map((f) => <li key={f} className="flex gap-2"><Check className="mt-0.5 h-4 w-4 shrink-0 text-accent" />{f}</li>)}
+              </ul>
+              <a href="#/tools" className={`mt-7 block rounded-full py-2.5 text-center text-sm font-semibold ${i === 0 ? 'bg-ink text-paper hover:bg-accent' : 'border border-ink/10 bg-white text-ink/60'}`}>{plan.cta}</a>
+            </div>
+          ))}
+        </div>
+      </section>
+
+      <FaqSection />
+    </main>
+  );
+}
+
+function AboutPage() {
+  return (
+    <main className="page-in">
+      <div className="mx-auto max-w-6xl px-4 pt-6 sm:px-5">
+        <Breadcrumbs trail={[['Home', '#/'], ['Why Wersely']]} />
+        <h1 className="mt-3 font-display text-3xl font-semibold tracking-tight sm:text-4xl">What Wersely actually offers</h1>
+        <p className="mt-2 max-w-2xl leading-relaxed text-ink/60">
+          A premium, privacy-first PDF workspace: {TOOLS.length} tools that really process your files,
+          honest labels where a conversion is text-based or needs a server engine, and a warm,
+          personal layer — greetings, festivals, characters and safe friends — that never gets in
+          the way of getting documents done.
+        </p>
+      </div>
+      {/* Why + privacy */}
+      <section id="why" className="scroll-mt-20 border-y border-ink/5 bg-white">
+        <div className="mx-auto grid max-w-6xl gap-6 px-4 py-10 sm:px-5 md:grid-cols-2">
+          <div>
+            <h2 className="font-display text-3xl font-semibold tracking-tight">Why choose Wersely</h2>
+            <ul className="mt-6 space-y-4 text-ink/65">
+              {[
+                ['Drag, drop, done', 'Merge and image tools use drag-to-reorder cards — you set exactly which file comes first.'],
+                ['Honest results', 'Real before/after file sizes, clear labels on text-based conversions, no fake success screens.'],
+                ['Made to make you smile', 'Daily greetings, festival wishes for your region, mood check-ins, memes, stickers and ranks.'],
+                ['Safe social, optional', 'Friends & Chat with consent-based handle exchange and server-side safety blocking.'],
+                ['No forced watermark', 'Free output is your output — clean and unbranded.'],
+              ].map(([h, b]) => (
+                <li key={h} className="flex gap-3">
+                  <span className="mt-0.5 grid h-6 w-6 shrink-0 place-items-center rounded-full bg-accent-soft text-accent"><Check className="h-3.5 w-3.5" /></span>
+                  <span><strong className="text-ink">{h}.</strong> {b}</span>
+                </li>
+              ))}
+            </ul>
+          </div>
+          <div id="privacy" className="scroll-mt-24 rounded-2xl bg-ink p-5 text-paper sm:p-6">
+            <ShieldCheck className="h-8 w-8 text-gold" />
+            <h2 className="mt-4 font-display text-3xl font-semibold tracking-tight">Privacy, by architecture</h2>
+            <ul className="mt-5 space-y-3 text-paper/70">
+              <li>No account required for core tools.</li>
+              <li>Private temporary processing; files auto-delete after your download.</li>
+              <li>One-time download links that expire within minutes.</li>
+              <li>Your documents are never used for training, and never kept as an archive.</li>
+              <li>Chat safety blocks phone/personal/financial/ID details before delivery.</li>
+              <li>Your greeting, mood, stickers and wallpaper live in your browser’s local storage.</li>
+            </ul>
+          </div>
+        </div>
+      </section>
+
+      {/* How it works */}
+      <section className="mx-auto max-w-6xl px-4 py-10 sm:px-5">
+        <h2 className="text-center font-display text-3xl font-semibold tracking-tight">How it works</h2>
+        <div className="mt-6 grid gap-3 md:grid-cols-3">
+          {[
+            ['1 · Upload', 'Drag and drop, or pick files from your device.'],
+            ['2 · Configure', 'Choose pages, quality, passwords — only what the tool needs.'],
+            ['3 · Download', 'Get your result through a private, one-time link.'],
+          ].map(([h, b]) => (
+            <div key={h} className="rounded-2xl border border-ink/5 bg-white p-4 shadow-card">
+              <p className="font-semibold">{h}</p><p className="mt-2 text-sm text-ink/55">{b}</p>
+            </div>
+          ))}
+        </div>
+      </section>
+
+      {/* What makes Wersely different */}
+      <section id="different" className="mx-auto max-w-6xl scroll-mt-20 px-4 pb-10 sm:px-5">
+        <SectionHeading index="03" title="What makes Wersely different"
+          sub="Serious PDF power, with a heartbeat — built for corporate desks and Gen Z alike." />
+        <div className="mt-7 grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+          {[
+            ['🧲', 'Drag-to-reorder merge', 'Cards with thumbnails and order badges — drag files yourself, badge 1 merges first.'],
+            ['🌌', 'Aurora & Ink Flow themes', 'Aurora WebGL by default, Ink Flow if you prefer, or add your own wallpaper.'],
+            ['🎉', 'Festivals & greetings', 'Short daily greetings and festival wishes for your region — Diwali to Thanksgiving, 2026–2036.'],
+            ['😊', 'Mood check-ins', 'Tell Wersely your mood; the greeting, emoji and colours gently adapt.'],
+            ['🎴', 'Stickers, DP & ranks', 'Every 2 merges unlocks an original anime sticker. Set it as DP, climb the ranks.'],
+            ['😂', 'Corporate memes', '2,000 original safe-for-work meme messages — a subtle “Need a smile?” when you want one.'],
+            ['🤝', 'Friends, safely', 'Unlimited chat after requests are accepted, consent-based social exchange, and personal-data blocking.'],
+            ['🔒', 'Privacy first', 'No account for tools, temporary processing, one-time downloads, honest labels everywhere.'],
+          ].map(([emoji, name, blurb]) => (
+            <div key={name} className="rounded-2xl border border-ink/5 bg-white p-5 shadow-card transition duration-200 hover:-translate-y-0.5 hover:shadow-lift">
+              <p className="text-3xl" aria-hidden>
+                <span className="emoji-float inline-block">{emoji}</span>
+              </p>
+              <h3 className="mt-3 font-semibold tracking-tight">{name}</h3>
+              <p className="mt-1 text-[13px] leading-snug text-ink/55">{blurb}</p>
+            </div>
+          ))}
+        </div>
+        <p className="mt-5 text-sm text-ink/55">
+          Corporate calm or Gen Z energy — flip the vibe toggle in your greeting panel.
+          Either way, finishing any tool earns a celebration. <span className="emoji-bounce inline-block" aria-hidden>🥳</span>
+        </p>
+      </section>
+
+      <FaqSection />
+    </main>
+  );
+}
+
+function ComingSoonPage() {
+  return (
+    <main className="page-in">
+      <div className="mx-auto max-w-6xl px-4 pt-6 sm:px-5">
+        <Breadcrumbs trail={[['Home', '#/'], ['Coming soon']]} />
+      </div>
+      {/* Coming soon */}
+      <section id="coming-soon" className="mx-auto max-w-6xl scroll-mt-20 px-4 pb-10 sm:px-5">
+        <SectionHeading index="04" title="Coming soon" sub="What we are building next — honest roadmap, no fake buttons." />
+        <div className="mt-7 grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+          {[
+            ['📱', 'Mobile apps', 'Wersely for iOS and Android, same tools, same stickers.'],
+            ['👥', 'Team workspaces', 'Shared folders and roles for offices and classrooms.'],
+            ['☁️', 'Cloud import', 'Pull files straight from Drive, Dropbox and OneDrive.'],
+            ['✍️', 'E-signatures', 'Send a PDF, get it signed, keep the audit trail.'],
+            ['🎴', 'Sticker trading', 'Swap duplicate mascots with your Wersely friends.'],
+            ['🏆', 'Merge leagues', 'Friendly weekly ranks with friends from any region.'],
+            ['🌐', 'More languages', 'Hindi, Spanish and more — greetings included.'],
+            ['🔒', 'Private vault', 'End-to-end encrypted document storage, opt-in only.'],
+          ].map(([emoji, name, blurb]) => (
+            <div key={name} className="relative overflow-hidden rounded-2xl border border-dashed border-ink/15 bg-white/80 p-5 shadow-card">
+              <span className="absolute right-4 top-4 rounded-full bg-accent-soft px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider text-accent">Soon</span>
+              <p className="text-2xl" aria-hidden><span className="emoji-float inline-block">{emoji}</span></p>
+              <h3 className="mt-3 font-semibold tracking-tight">{name}</h3>
+              <p className="mt-1 text-[13px] leading-snug text-ink/55">{blurb}</p>
+            </div>
+          ))}
+        </div>
+        <p className="mt-5 text-sm text-ink/55">
+          Already live: <a href="#/friends" className="font-semibold text-accent hover:underline">Friends &amp; Chat</a> with
+          unlimited messages, and the <button type="button" onClick={openBackgroundStudio} className="font-semibold text-accent hover:underline">Background Studio</button> themes.
+        </p>
+      </section>
+
+    </main>
+  );
+}
+
+function LegalPage({ kind }: { kind: 'terms' | 'privacy' | 'rules' }) {
+  const meta = {
+    terms: ['Terms & Conditions', 'Plain-language terms for Wersely tools and Wersely Social.'],
+    privacy: ['Privacy', 'What Wersely stores, what it never stores, and how deletion works.'],
+    rules: ['Community Rules', 'How Friends & Chat stays kind and safe for everyone.'],
+  }[kind];
+  return (
+    <PageShell trail={[['Home', '#/'], [meta[0]]]} title={meta[0]} sub={meta[1]}>
+      <nav aria-label="Legal pages" className="mt-5 flex flex-wrap gap-1.5">
+        {([['rules', 'Community Rules'], ['terms', 'Terms'], ['privacy', 'Privacy']] as const).map(([k, label]) => (
+          <a key={k} href={`#/${k}`} aria-current={kind === k ? 'page' : undefined}
+            className={`inline-flex min-h-[44px] items-center rounded-full px-4 py-2 text-sm font-semibold transition ${kind === k ? 'bg-ink text-paper' : 'border border-ink/10 bg-white text-ink/65 shadow-card hover:border-accent hover:text-accent'}`}>
+            {label}
+          </a>
+        ))}
+      </nav>
+      {kind === 'rules' && <RulesSection />}
+      {kind === 'terms' && <><TermsSection /><CopyrightSection /></>}
+      {kind === 'privacy' && <PrivacySection />}
+    </PageShell>
+  );
+}
+
+function NotFoundPage() {
+  return (
+    <PageShell trail={[['Home', '#/'], ['Not found']]} title="That page wandered off">
+      <p className="mt-3 text-ink/60">The link may be old, or the page moved in our reorganisation.</p>
+      <div className="mt-6 flex flex-wrap gap-3">
+        <a href="#/" className="inline-flex min-h-[44px] items-center rounded-full bg-ink px-5 py-2.5 text-sm font-semibold text-paper transition hover:bg-accent">Go home</a>
+        <a href="#/tools" className="inline-flex min-h-[44px] items-center rounded-full border border-ink/10 bg-white px-5 py-2.5 text-sm font-semibold shadow-card transition hover:border-accent hover:text-accent">Browse tools</a>
+      </div>
+    </PageShell>
+  );
+}
+
+interface Result {
+  filename?: string;
+  size?: number;
+  download_url?: string;
+  meta?: Record<string, unknown>;
+  [k: string]: unknown;
+}
+
+function ToolPage({ tool }: { tool: Tool }) {
+  const [files, setFiles] = useState<File[]>([]);
+  const [second, setSecond] = useState<File | null>(null);
+  const [values, setValues] = useState<Record<string, string>>(() =>
+    Object.fromEntries((tool.fields || []).map((f) => [f.name, f.default || ''])),
+  );
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const [result, setResult] = useState<Result | null>(null);
+  const [drag, setDrag] = useState(false);
+  const inputRef = useRef<HTMLInputElement>(null);
+  const mergeCountedRef = useRef(false);
+  const Icon = ICONS[tool.id] || FileText;
+
+  const addFiles = (list: FileList | null) => {
+    if (!list) return;
+    const incoming = Array.from(list);
+    setFiles((prev) => {
+      const next = tool.multiple ? [...prev, ...incoming] : incoming.slice(0, 1);
+      return tool.maxFiles ? next.slice(0, tool.maxFiles) : next;
+    });
+    setResult(null); setError(''); mergeCountedRef.current = false;
+  };
+
+  const process = async () => {
+    setError(''); setResult(null); mergeCountedRef.current = false;
+    if (files.length < (tool.minFiles || 1)) {
+      setError(`Please add at least ${tool.minFiles || 1} file${(tool.minFiles || 1) > 1 ? 's' : ''}.`);
+      return;
+    }
+    if (tool.secondFile && !second) { setError(`Please add the ${tool.secondFile.label}.`); return; }
+    const form = new FormData();
+    // appended in the exact order arranged in the drag-to-reorder cards
+    if (tool.multiple) files.forEach((f) => form.append('files', f));
+    else form.append('file', files[0]);
+    if (tool.secondFile && second) form.append(tool.secondFile.name, second);
+    Object.entries(values).forEach(([k, v]) => { if (v !== '') form.append(k, v); });
+    setBusy(true);
+    try {
+      const res = await fetch(tool.endpoint, { method: 'POST', body: form });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.detail || `Processing failed (${res.status}).`);
+      setResult(data);
+      if (!data.download_url) celebrateTool(tool.name);
+      try {
+        const recent = JSON.parse(localStorage.getItem('wersely-recent') || '[]');
+        localStorage.setItem('wersely-recent', JSON.stringify([{ tool: tool.id, at: new Date().toISOString() }, ...recent].slice(0, 10)));
+      } catch { /* local history is optional */ }
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'Something went wrong. Please try again.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const reorderable = ['merge', 'jpg-to-pdf', 'png-to-pdf'].includes(tool.id);
+  const meta = (result?.meta || {}) as Record<string, number | string>;
+  const isCompress = tool.id === 'compress' && meta.original_size !== undefined;
+
+  return (
+    <main className="page-in mx-auto max-w-3xl px-4 py-6 sm:px-5 sm:py-8">
+      <Breadcrumbs trail={[['Home', '#/'], ['Tools', '#/tools'], [tool.category, '#/tools'], [tool.name]]} />
+      <div className="mt-5 flex items-start gap-4">
+        <span className="grid h-14 w-14 shrink-0 place-items-center rounded-2xl bg-accent text-white shadow-lift">
+          <Icon className="h-7 w-7" />
+        </span>
+        <div>
+          <p className="text-xs font-bold uppercase tracking-[0.18em] text-ink/40">{tool.category}</p>
+          <h1 className="mt-1 font-display text-3xl font-semibold tracking-tight">{tool.name}</h1>
+          <p className="mt-2 text-ink/60">{tool.blurb}</p>
+        </div>
+      </div>
+      {tool.note && (
+        <p className="mt-5 rounded-2xl border border-gold/30 bg-gold/10 px-4 py-3 text-sm text-ink/70">{tool.note}</p>
+      )}
+
+      {/* Step 1: upload */}
+      <div
+        role="button" tabIndex={0} aria-label="Upload files"
+        onClick={() => inputRef.current?.click()}
+        onKeyDown={(e) => e.key === 'Enter' && inputRef.current?.click()}
+        onDragOver={(e) => { e.preventDefault(); setDrag(true); }}
+        onDragLeave={() => setDrag(false)}
+        onDrop={(e) => { e.preventDefault(); setDrag(false); addFiles(e.dataTransfer.files); }}
+        className={`mt-8 cursor-pointer rounded-3xl border-2 border-dashed bg-white px-5 py-7 text-center transition ${drag ? 'border-accent bg-accent-soft/60' : 'border-ink/15 hover:border-accent/50'}`}
+      >
+        <UploadCloud className="mx-auto h-9 w-9 text-accent" />
+        <p className="mt-3 font-semibold">Drop {tool.multiple ? 'files' : 'a file'} here, or click to browse</p>
+        <p className="mt-1 text-sm text-ink/50">Processed privately and deleted after download.</p>
+        <input ref={inputRef} type="file" accept={tool.accept} multiple={tool.multiple} className="hidden"
+          onChange={(e) => { addFiles(e.target.files); e.target.value = ''; }} />
+      </div>
+
+      {files.length > 0 && reorderable && (
+        <FileOrder
+          files={files}
+          kind={tool.id === 'merge' ? 'pdf' : 'image'}
+          onChange={(next) => { setFiles(next); setResult(null); }}
+          onAddMore={() => inputRef.current?.click()}
+        />
+      )}
+
+      {files.length > 0 && !reorderable && (
+        <ul className="mt-4 space-y-2">
+          {files.map((f, i) => (
+            <li key={`${f.name}-${i}`} className="flex items-center gap-3 rounded-2xl border border-ink/5 bg-white px-4 py-3 shadow-card">
+              <FileText className="h-5 w-5 shrink-0 text-accent" />
+              <span className="min-w-0 flex-1 truncate text-sm font-medium">{f.name}</span>
+              <span className="text-xs text-ink/45">{fmtSize(f.size)}</span>
+              {tool.multiple && files.length > 1 && (
+                <>
+                  <button aria-label="Move up" className="grid min-h-[44px] min-w-[44px] place-items-center text-ink/40 hover:text-ink disabled:opacity-30" onClick={() => setFiles((p) => { const n = [...p]; [n[i - 1], n[i]] = [n[i], n[i - 1]]; return n; })} disabled={i === 0}>↑</button>
+                  <button aria-label="Move down" className="grid min-h-[44px] min-w-[44px] place-items-center text-ink/40 hover:text-ink disabled:opacity-30" onClick={() => setFiles((p) => { const n = [...p]; [n[i + 1], n[i]] = [n[i], n[i + 1]]; return n; })} disabled={i === files.length - 1}>↓</button>
+                </>
+              )}
+              <button aria-label={`Remove ${f.name}`} className="grid min-h-[44px] min-w-[44px] place-items-center text-ink/40 hover:text-red-600"
+                onClick={() => setFiles((p) => p.filter((_, j) => j !== i))}>
+                <X className="h-4 w-4" />
+              </button>
+            </li>
+          ))}
+        </ul>
+      )}
+
+      {tool.secondFile && (
+        <label className="mt-5 block rounded-2xl border border-ink/5 bg-white p-4 shadow-card">
+          <span className="text-sm font-semibold">{tool.secondFile.label}</span>
+          <input type="file" accept={tool.secondFile.accept} className="mt-2 block w-full text-sm"
+            onChange={(e) => setSecond(e.target.files?.[0] || null)} />
+        </label>
+      )}
+
+      {/* Step 2: options */}
+      {tool.fields && tool.fields.length > 0 && (
+        <div className="mt-4 grid gap-3 rounded-2xl border border-ink/5 bg-white p-4 shadow-card sm:grid-cols-2">
+          {tool.fields.map((f) => (
+            <label key={f.name} className="block">
+              <span className="text-sm font-semibold">{f.label}</span>
+              {f.type === 'select' ? (
+                <select value={values[f.name]} onChange={(e) => setValues({ ...values, [f.name]: e.target.value })}
+                  className="mt-1.5 w-full rounded-xl border border-ink/10 px-3 py-2.5 text-sm outline-none focus:border-accent">
+                  {f.options?.map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
+                </select>
+              ) : (
+                <input
+                  type={f.type} value={values[f.name]} placeholder={f.placeholder}
+                  step={f.type === 'number' ? 'any' : undefined}
+                  onChange={(e) => setValues({ ...values, [f.name]: e.target.value })}
+                  className={`mt-1.5 rounded-xl border border-ink/10 px-3 py-2.5 text-sm outline-none focus:border-accent ${f.type === 'color' ? 'h-11 w-20 p-1' : 'w-full'}`}
+                />
+              )}
+              {f.help && <span className="mt-1 block text-xs text-ink/45">{f.help}</span>}
+            </label>
+          ))}
+        </div>
+      )}
+
+      {error && <p role="alert" className="mt-5 rounded-2xl border border-red-200 bg-red-50 px-4 py-3 text-sm font-medium text-red-700">{error}</p>}
+
+      <button onClick={process} disabled={busy}
+        className="mt-7 flex w-full items-center justify-center gap-2 rounded-xl bg-ink py-3.5 font-semibold text-paper shadow-card transition hover:bg-accent active:scale-[0.99] disabled:opacity-60">
+        {busy ? <><Loader2 className="h-5 w-5 animate-spin" /> Processing…</> : <>{tool.name} <ArrowRight className="h-5 w-5" /></>}
+      </button>
+
+      {result && (
+        <section className="mt-5 rounded-2xl border border-emerald-200 bg-emerald-50/70 p-4">
+          <p className="flex items-center gap-2 font-semibold text-emerald-800">
+            <span className="grid h-6 w-6 place-items-center rounded-full bg-emerald-600 text-white"><Check className="h-3.5 w-3.5" /></span>
+            Done — your file is ready.
+          </p>
+          {isCompress && (
+            <div className="mt-4 grid grid-cols-3 gap-3 text-center">
+              <div className="rounded-2xl bg-white p-3"><p className="text-xs text-ink/45">Original</p><p className="font-semibold">{fmtSize(Number(meta.original_size))}</p></div>
+              <div className="rounded-2xl bg-white p-3"><p className="text-xs text-ink/45">Compressed</p><p className="font-semibold">{fmtSize(Number(meta.compressed_size))}</p></div>
+              <div className="rounded-2xl bg-white p-3"><p className="text-xs text-ink/45">Saved</p><p className="font-semibold text-emerald-700">{meta.saved_percent !== undefined ? `${meta.saved_percent}%` : '—'}</p></div>
+            </div>
+          )}
+          {result.download_url ? (
+            <>
+              <p className="mt-3 text-sm text-ink/60">{result.filename} · {fmtSize(result.size)}</p>
+              <a href={result.download_url}
+                onClick={() => {
+                  if (tool.id === 'merge' && !mergeCountedRef.current) {
+                    mergeCountedRef.current = true;
+                    recordMerge();
+                  }
+                }}
+                className="mt-4 inline-flex items-center gap-2 rounded-full bg-emerald-700 px-6 py-3 font-semibold text-white transition hover:bg-emerald-800">
+                <Download className="h-5 w-5" /> Download
+              </a>
+              <p className="mt-3 text-xs text-ink/45">One-time link — it expires within minutes and the file is deleted after download.</p>
+            </>
+          ) : (
+            <pre className="mt-4 max-h-96 overflow-auto rounded-2xl bg-white p-4 text-xs leading-relaxed text-ink/75">
+              {JSON.stringify(result, null, 2)}
+            </pre>
+          )}
+          {Object.keys(meta).length > 0 && !isCompress && (
+            <p className="mt-3 text-xs text-ink/50">{Object.entries(meta).map(([k, v]) => `${k.replace(/_/g, ' ')}: ${String(v)}`).join(' · ')}</p>
+          )}
+        </section>
+      )}
+
+      <section className="mt-8">
+        <h2 className="font-display text-2xl font-semibold tracking-tight">More in {tool.category}</h2>
+        <div className="mt-5 grid gap-4 sm:grid-cols-2">
+          {TOOLS.filter((t) => t.category === tool.category && t.id !== tool.id).slice(0, 4).map((t) => <ToolCard key={t.id} tool={t} />)}
+        </div>
+      </section>
+      <SquareStack className="hidden" />
+      <FileArchive className="hidden" />
+    </main>
+  );
+}
+
+export default function App() {
+  const route = useHashRoute();
+  const profile = useProfile();
+  useEffect(() => {
+    document.documentElement.dataset.vibe = profile.vibe;
+  }, [profile.vibe]);
+  const tool = route.page === 'tool' ? toolById(route.id) : undefined;
+  return (
+    <div className="relative flex min-h-screen min-h-[100dvh] flex-col">
+      <SiteBackground />
+      <a href="#/" onClick={(e) => { e.preventDefault(); document.getElementById('main')?.focus({ preventScroll: true }); document.getElementById('main')?.scrollIntoView(); }} className="sr-only focus:not-sr-only focus:absolute focus:left-3 focus:top-3 focus:z-50 focus:rounded-full focus:bg-ink focus:px-4 focus:py-2 focus:text-sm focus:font-semibold focus:text-paper">
+        Skip to content
+      </a>
+      <div className="relative z-10 flex flex-1 flex-col">
+        <Nav route={route} />
+        <div className="flex-1 outline-none" id="main" tabIndex={-1}>
+          {route.page === 'home' && <Home />}
+          {route.page === 'tools' && <ToolsPage />}
+          {route.page === 'tool' && (tool
+            ? <ToolPage key={tool.id} tool={tool} />
+            : <NotFoundPage />)}
+          {route.page === 'friends' && (
+            <Suspense fallback={<main className="mx-auto max-w-3xl px-5 py-20 text-center text-ink/55">Loading Friends…</main>}>
+              <SocialPage />
+            </Suspense>
+          )}
+          {route.page === 'characters' && <CharactersPage />}
+          {route.page === 'pricing' && <PricingPage />}
+          {route.page === 'about' && <AboutPage />}
+          {route.page === 'coming-soon' && <ComingSoonPage />}
+          {(route.page === 'terms' || route.page === 'privacy' || route.page === 'rules') && (
+            <LegalPage kind={route.page} />
+          )}
+          {route.page === 'not-found' && <NotFoundPage />}
+        </div>
+        <Footer />
+      </div>
+      <BackgroundStudio />
+      <CelebrationOverlay />
+    </div>
+  );
+}

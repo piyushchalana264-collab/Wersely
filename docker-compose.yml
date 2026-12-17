@@ -1,0 +1,24 @@
+services:
+  wersely:
+    build: .
+    ports:
+      - "8000:8000"
+    environment:
+      MAX_UPLOAD_MB: "25"
+      RATE_LIMIT_PER_MINUTE: "60"
+      DOWNLOAD_TTL_SECONDS: "600"
+    volumes:
+      - wersely-data:/app/data   # accounts/friends/chat survive restarts
+    restart: unless-stopped
+    # Optional reverse proxy: docker compose --profile proxy up
+  nginx:
+    image: nginx:1.27-alpine
+    profiles: ["proxy"]
+    ports:
+      - "80:80"
+    volumes:
+      - ./nginx.conf:/etc/nginx/conf.d/default.conf:ro
+    depends_on:
+      - wersely
+volumes:
+  wersely-data:
