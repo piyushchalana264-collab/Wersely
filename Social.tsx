@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { CopyrightSection, PrivacySection, RulesSection, TermsSection } from './Legal';
 import {
-  Ban, Check, Flag, Loader2, MessageCircle, RotateCcw, Search, Send,
-  ShieldCheck, Trash2, UserPlus, Users, X,
+  Ban, Bell, Check, Flag, Loader2, MessageCircle, Mic, MicOff, Phone,
+  PhoneOff, RotateCcw, Search, Send, ShieldCheck, Trash2, UserPlus,
+  Users, Volume2, X,
 } from 'lucide-react';
 import { GENDER_OPTIONS, STICKERS, loadProfile, rankFor, setGender, updateProfile, type Gender } from './personal';
 import { detectRegion } from './festivals';
@@ -27,6 +28,10 @@ import StickerArt from './StickerArt';
 // selection/copy/context-menu/long-press in the message list, watermark
 // it with the viewer's username + date, and blank chat when printing.
 // The other person could still photograph the screen — copy says so.
+// Voice calls are WebRTC audio-only + peer-to-peer between accepted
+// friends (server relays signaling only, never records/monitors), and
+// message toasts/notifications are opt-in with a hide-preview privacy
+// toggle. Both live in SocialAlerts below so they work on every page.
 
 const TOKEN_KEY = 'wersely-social-token';
 
@@ -156,6 +161,570 @@ const btn = 'inline-flex min-h-[44px] items-center gap-1.5 rounded-full px-3.5 p
 const btnDark = `${btn} bg-ink text-paper hover:bg-accent`;
 const btnLight = `${btn} border border-ink/15 bg-white hover:border-accent hover:text-accent`;
 
+// ------------------------------------------------- message alerts + calls
+// Global layer (rendered by App on every page while signed in):
+//  * Message toast when a friend messages you — sender DP/name + short
+//    preview, tap opens that chat, auto-dismisses, max 3 stacked.
+//    Optional gentle sound, optional browser Notification (opt-in in
+//    Friends settings, only while a Wersely tab is open — no push
+//    server), and a privacy toggle to hide preview text. Never fires
+//    for your own messages or the chat already open.
+//  * Voice calls: WebRTC audio-only, peer-to-peer, accepted friends
+//    only. The server relays signaling only; audio is never recorded
+//    or monitored by Wersely. Incoming popup works on any page.
+const ALERT_PREFS_KEY = 'wersely-alert-prefs';
+const OPEN_CHAT_KEY = 'wersely-open-chat';
+
+interface AlertPrefs { sound: boolean; hidePreview: boolean }
+
+function loadAlertPrefs(): AlertPrefs {
+  try {
+    const raw = JSON.parse(localStorage.getItem(ALERT_PREFS_KEY) || '{}');
+    return { sound: raw.sound === true, hidePreview: raw.hidePreview === true };
+  } catch { return { sound: false, hidePreview: false }; }
+}
+
+function saveAlertPrefs(prefs: AlertPrefs) {
+  try { localStorage.setItem(ALERT_PREFS_KEY, JSON.stringify(prefs)); } catch { /* private mode */ }
+  window.dispatchEvent(new CustomEvent('wersely-alert-prefs', { detail: prefs }));
+}
+
+let chimeCtx: AudioContext | null = null;
+function playChime() {
+  try {
+    const Ctx = window.AudioContext
+      || (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+    if (!Ctx) return;
+    chimeCtx = chimeCtx || new Ctx();
+    if (chimeCtx.state === 'suspended') void chimeCtx.resume();
+    const t = chimeCtx.currentTime;
+    [880, 1174.66].forEach((freq, i) => {
+      const osc = chimeCtx!.createOscillator();
+      const gain = chimeCtx!.createGain();
+      osc.type = 'sine';
+      osc.frequency.value = freq;
+      gain.gain.setValueAtTime(0.0001, t + i * 0.14);
+      gain.gain.exponentialRampToValueAtTime(0.08, t + i * 0.14 + 0.03);
+      gain.gain.exponentialRampToValueAtTime(0.0001, t + i * 0.14 + 0.35);
+      osc.connect(gain).connect(chimeCtx!.destination);
+      osc.start(t + i * 0.14);
+      osc.stop(t + i * 0.14 + 0.4);
+    });
+  } catch { /* sound is best-effort */ }
+}
+
+function openChatFromAlert(user: SocialUser) {
+  try { sessionStorage.setItem(OPEN_CHAT_KEY, JSON.stringify(user)); } catch { /* ignore */ }
+  if (window.location.hash !== '#/friends') window.location.hash = '#/friends';
+  window.dispatchEvent(new CustomEvent('wersely-open-chat', { detail: user }));
+}
+
+interface MessageToast {
+  id: number; // message id — dedupe key
+  from: SocialUser;
+  preview: string;
+}
+
+type CallPhase = 'calling' | 'incoming' | 'active';
+interface CallState {
+  id: string | null;
+  peer: SocialUser;
+  phase: CallPhase;
+  offer?: string;
+  startedAt: number | null; // active-call timer start (ms)
+  muted: boolean;
+  busy: boolean; // connecting / answering
+}
+
+interface ConversationEntry extends SocialUser {
+  last_message_id?: number | null;
+  last_sender_id?: number | null;
+}
+
+function formatCallTime(ms: number) {
+  const total = Math.max(0, Math.floor(ms / 1000));
+  const m = Math.floor(total / 60);
+  const s = total % 60;
+  return `${m}:${String(s).padStart(2, '0')}`;
+}
+
+export function SocialAlerts() {
+  const [toasts, setToasts] = useState<MessageToast[]>([]);
+  const [call, setCall] = useState<CallState | null>(null);
+  const [callNotice, setCallNotice] = useState('');
+  const [now, setNow] = useState(Date.now());
+  const prefsRef = useRef<AlertPrefs>(loadAlertPrefs());
+  const seenRef = useRef<Map<number, number> | null>(null); // friendId -> last message id
+  const tokenRef = useRef<string | null>(null);
+  const callRef = useRef<CallState | null>(null);
+  const pcRef = useRef<RTCPeerConnection | null>(null);
+  const streamRef = useRef<MediaStream | null>(null);
+  const audioRef = useRef<HTMLAudioElement | null>(null);
+  const iceCursorRef = useRef(0);
+  const pendingIceRef = useRef<RTCIceCandidateInit[]>([]);
+  const remoteSetRef = useRef(false);
+  const rungRef = useRef<string | null>(null);
+  const localIceBufferRef = useRef<Array<Record<string, unknown>>>([]);
+
+  const setCallBoth = useCallback((next: CallState | null) => {
+    callRef.current = next;
+    setCall(next);
+  }, []);
+
+  const flashNotice = useCallback((text: string) => {
+    setCallNotice(text);
+    window.setTimeout(() => setCallNotice(''), 6000);
+  }, []);
+
+  const cleanupCall = useCallback((notice?: string) => {
+    try { pcRef.current?.close(); } catch { /* already closed */ }
+    pcRef.current = null;
+    streamRef.current?.getTracks().forEach((t) => t.stop());
+    streamRef.current = null;
+    if (audioRef.current) audioRef.current.srcObject = null;
+    iceCursorRef.current = 0;
+    pendingIceRef.current = [];
+    remoteSetRef.current = false;
+    rungRef.current = null;
+    localIceBufferRef.current = [];
+    setCallBoth(null);
+    if (notice) flashNotice(notice);
+  }, [flashNotice, setCallBoth]);
+
+  const endCall = useCallback(async (notice?: string) => {
+    const current = callRef.current;
+    if (current?.id) {
+      try { await api(`/api/social/calls/${current.id}/end`, { method: 'POST' }); }
+      catch { /* server expiry cleans up anyway */ }
+    }
+    cleanupCall(notice);
+  }, [cleanupCall]);
+
+  useEffect(() => {
+    const onPrefs = (e: Event) => {
+      prefsRef.current = (e as CustomEvent<AlertPrefs>).detail;
+    };
+    window.addEventListener('wersely-alert-prefs', onPrefs);
+    const onEnd = () => { void endCall(); };
+    window.addEventListener('wersely-end-call', onEnd);
+    return () => {
+      window.removeEventListener('wersely-alert-prefs', onPrefs);
+      window.removeEventListener('wersely-end-call', onEnd);
+    };
+  }, [endCall]);
+
+  // ---- message toasts: poll conversations, diff against baseline ----
+  useEffect(() => {
+    let alive = true;
+    const poll = async () => {
+      const token = localStorage.getItem(TOKEN_KEY);
+      if (!token) { seenRef.current = null; tokenRef.current = null; return; }
+      if (token !== tokenRef.current) { // signed in as someone (new)
+        tokenRef.current = token;
+        seenRef.current = null;
+      }
+      try {
+        const data = await api<{ me_id: number; conversations: ConversationEntry[] }>(
+          '/api/social/conversations');
+        if (!alive) return;
+        const first = seenRef.current === null;
+        const seen = seenRef.current || new Map<number, number>();
+        const openChatId = (window as unknown as { __werselyOpenChatId?: number })
+          .__werselyOpenChatId;
+        for (const conv of data.conversations) {
+          const lastId = conv.last_message_id || 0;
+          const prev = seen.get(conv.id) || 0;
+          seen.set(conv.id, Math.max(prev, lastId));
+          if (first || !lastId || lastId <= prev) continue;
+          if (conv.last_sender_id === data.me_id) continue; // own message
+          if (openChatId === conv.id && !document.hidden) continue; // reading it
+          const preview = prefsRef.current.hidePreview
+            ? 'New message'
+            : (conv.last_message || 'New message').slice(0, 90);
+          setToasts((prevToasts) => {
+            if (prevToasts.some((t) => t.id === lastId)) return prevToasts;
+            return [...prevToasts, { id: lastId, from: conv, preview }].slice(-3);
+          });
+          window.setTimeout(() => {
+            setToasts((prevToasts) => prevToasts.filter((t) => t.id !== lastId));
+          }, 7000);
+          if (prefsRef.current.sound) playChime();
+          if (document.hidden && 'Notification' in window
+              && Notification.permission === 'granted') {
+            try {
+              const note = new Notification(`${conv.username} · Wersely`, {
+                body: preview,
+                tag: `wersely-msg-${conv.id}`,
+              });
+              note.onclick = () => {
+                window.focus();
+                openChatFromAlert(conv);
+                note.close();
+              };
+            } catch { /* notifications are best-effort */ }
+          }
+        }
+        seenRef.current = seen;
+      } catch { /* session may have expired; stay quiet */ }
+    };
+    poll();
+    const id = window.setInterval(poll, 5000);
+    return () => { alive = false; window.clearInterval(id); };
+  }, []);
+
+  // ---- WebRTC helpers ----
+  const getMic = async (): Promise<MediaStream> => {
+    if (!navigator.mediaDevices?.getUserMedia) {
+      throw new Error('Voice calls need a secure (HTTPS) connection and a microphone.');
+    }
+    try {
+      return await navigator.mediaDevices.getUserMedia({
+        audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+        video: false,
+      });
+    } catch (err) {
+      const name = err instanceof DOMException ? err.name : '';
+      if (name === 'NotAllowedError' || name === 'SecurityError') {
+        throw new Error('Microphone permission was denied. Allow microphone access for Wersely in your browser settings, then try again.');
+      }
+      if (name === 'NotFoundError' || name === 'OverconstrainedError') {
+        throw new Error('No microphone was found on this device.');
+      }
+      throw new Error('Could not start your microphone. Please try again.');
+    }
+  };
+
+  const makePeer = async (callIdRef: { current: string | null }) => {
+    const config = await api<{ ice_servers: RTCIceServer[] }>('/api/social/calls/config');
+    const pc = new RTCPeerConnection({ iceServers: config.ice_servers });
+    pc.ontrack = (e) => {
+      if (audioRef.current && e.streams[0]) {
+        audioRef.current.srcObject = e.streams[0];
+        void audioRef.current.play().catch(() => { /* user gesture may be needed */ });
+      }
+    };
+    pc.onicecandidate = (e) => {
+      if (!e.candidate) return;
+      const payload = {
+        candidate: e.candidate.candidate,
+        sdp_mid: e.candidate.sdpMid,
+        sdp_mline_index: e.candidate.sdpMLineIndex,
+        username_fragment: e.candidate.usernameFragment,
+      };
+      const callId = callIdRef.current;
+      if (!callId) { // gathered before the server created the call
+        localIceBufferRef.current.push(payload);
+        return;
+      }
+      void api(`/api/social/calls/${callId}/ice`, {
+        method: 'POST', body: JSON.stringify(payload),
+      }).catch(() => { /* candidate relay is best-effort */ });
+    };
+    pc.onconnectionstatechange = () => {
+      if (pc.connectionState === 'failed') {
+        void endCall('Call could not connect. Some strict networks need a TURN server — ask the site owner, or try another network.');
+      }
+    };
+    pcRef.current = pc;
+    return pc;
+  };
+
+  const flushPendingIce = async () => {
+    const pc = pcRef.current;
+    if (!pc || !remoteSetRef.current) return;
+    const queued = pendingIceRef.current;
+    pendingIceRef.current = [];
+    for (const cand of queued) {
+      try { await pc.addIceCandidate(cand); } catch { /* stale candidate */ }
+    }
+  };
+
+  const startCall = useCallback(async (peer: SocialUser) => {
+    if (callRef.current) { flashNotice('You are already in a call.'); return; }
+    const callIdRef = { current: null as string | null };
+    setCallBoth({ id: null, peer, phase: 'calling', startedAt: null, muted: false, busy: true });
+    try {
+      const stream = await getMic();
+      streamRef.current = stream;
+      const pc = await makePeer(callIdRef);
+      stream.getAudioTracks().forEach((t) => pc.addTrack(t, stream));
+      const offer = await pc.createOffer({ offerToReceiveAudio: true });
+      await pc.setLocalDescription(offer);
+      const data = await api<{ call_id: string }>(`/api/social/calls/${peer.id}`, {
+        method: 'POST',
+        body: JSON.stringify({ sdp_offer: offer.sdp || '' }),
+      });
+      callIdRef.current = data.call_id;
+      // Relay ICE candidates gathered before the call existed.
+      const buffered = localIceBufferRef.current;
+      localIceBufferRef.current = [];
+      for (const payload of buffered) {
+        void api(`/api/social/calls/${data.call_id}/ice`, {
+          method: 'POST', body: JSON.stringify(payload),
+        }).catch(() => { /* candidate relay is best-effort */ });
+      }
+      setCallBoth({ id: data.call_id, peer, phase: 'calling', startedAt: null, muted: false, busy: false });
+    } catch (err) {
+      cleanupCall(err instanceof Error ? err.message : 'Could not start the call.');
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [cleanupCall, flashNotice, setCallBoth]);
+
+  useEffect(() => {
+    const onStart = (e: Event) => {
+      void startCall((e as CustomEvent<SocialUser>).detail);
+    };
+    window.addEventListener('wersely-start-call', onStart);
+    return () => window.removeEventListener('wersely-start-call', onStart);
+  }, [startCall]);
+
+  const acceptCall = async () => {
+    const current = callRef.current;
+    if (!current?.id || !current.offer) return;
+    const callIdRef = { current: current.id as string | null };
+    setCallBoth({ ...current, busy: true });
+    try {
+      const stream = await getMic();
+      streamRef.current = stream;
+      const pc = await makePeer(callIdRef);
+      stream.getAudioTracks().forEach((t) => pc.addTrack(t, stream));
+      await pc.setRemoteDescription({ type: 'offer', sdp: current.offer });
+      remoteSetRef.current = true;
+      await flushPendingIce();
+      const answer = await pc.createAnswer();
+      await pc.setLocalDescription(answer);
+      await api(`/api/social/calls/${current.id}/answer`, {
+        method: 'POST',
+        body: JSON.stringify({ sdp_answer: answer.sdp || '' }),
+      });
+      setCallBoth({ ...current, phase: 'active', startedAt: Date.now(), busy: false });
+    } catch (err) {
+      try { await api(`/api/social/calls/${current.id}/decline`, { method: 'POST' }); }
+      catch { /* ring expiry cleans up */ }
+      cleanupCall(err instanceof Error ? err.message : 'Could not answer the call.');
+    }
+  };
+
+  const declineCall = async () => {
+    const current = callRef.current;
+    if (current?.id) {
+      try { await api(`/api/social/calls/${current.id}/decline`, { method: 'POST' }); }
+      catch { /* ring expiry cleans up */ }
+    }
+    cleanupCall();
+  };
+
+  const toggleMute = () => {
+    const current = callRef.current;
+    if (!current) return;
+    const muted = !current.muted;
+    streamRef.current?.getAudioTracks().forEach((t) => { t.enabled = !muted; });
+    setCallBoth({ ...current, muted });
+  };
+
+  // ---- incoming-call poll (any page, while signed in & not in a call) ----
+  useEffect(() => {
+    let alive = true;
+    const poll = async () => {
+      if (!localStorage.getItem(TOKEN_KEY)) {
+        if (callRef.current) cleanupCall();
+        return;
+      }
+      if (callRef.current && callRef.current.phase !== 'incoming') return;
+      try {
+        const data = await api<{ calls: Array<{
+          call_id: string; from: SocialUser; sdp_offer: string;
+        }> }>('/api/social/calls/incoming');
+        if (!alive) return;
+        const incoming = data.calls[0];
+        if (incoming) {
+          if (callRef.current?.id !== incoming.call_id) {
+            setCallBoth({
+              id: incoming.call_id, peer: incoming.from, phase: 'incoming',
+              offer: incoming.sdp_offer, startedAt: null, muted: false, busy: false,
+            });
+            if (rungRef.current !== incoming.call_id) {
+              rungRef.current = incoming.call_id;
+              try { navigator.vibrate?.([200, 120, 200]); } catch { /* unsupported */ }
+              if (prefsRef.current.sound) playChime();
+            }
+          }
+        } else if (callRef.current?.phase === 'incoming') {
+          cleanupCall('Missed call — it stopped ringing.');
+        }
+      } catch { /* stay quiet; next poll retries */ }
+    };
+    poll();
+    const id = window.setInterval(poll, 2500);
+    return () => { alive = false; window.clearInterval(id); };
+  }, [cleanupCall, setCallBoth]);
+
+  // ---- call status + peer ICE poll while calling/active ----
+  useEffect(() => {
+    if (!call?.id || call.phase === 'incoming') return;
+    let alive = true;
+    const callId = call.id;
+    const poll = async () => {
+      try {
+        const data = await api<{
+          status: string; sdp_answer: string | null;
+          peer_ice: Array<{ seq: number; candidate: string;
+            sdp_mid: string | null; sdp_mline_index: number | null;
+            username_fragment: string | null }>;
+          ice_next: number;
+        }>(`/api/social/calls/${callId}?ice_after=${iceCursorRef.current}`);
+        if (!alive || callRef.current?.id !== callId) return;
+        iceCursorRef.current = data.ice_next;
+        for (const cand of data.peer_ice) {
+          const init: RTCIceCandidateInit = {
+            candidate: cand.candidate,
+            sdpMid: cand.sdp_mid ?? undefined,
+            sdpMLineIndex: cand.sdp_mline_index ?? undefined,
+            usernameFragment: cand.username_fragment ?? undefined,
+          };
+          if (remoteSetRef.current && pcRef.current) {
+            try { await pcRef.current.addIceCandidate(init); }
+            catch { /* stale candidate */ }
+          } else {
+            pendingIceRef.current.push(init);
+          }
+        }
+        const current = callRef.current;
+        if (!current) return;
+        if (data.status === 'active' && current.phase === 'calling') {
+          if (data.sdp_answer && pcRef.current && !remoteSetRef.current) {
+            await pcRef.current.setRemoteDescription(
+              { type: 'answer', sdp: data.sdp_answer });
+            remoteSetRef.current = true;
+            await flushPendingIce();
+          }
+          setCallBoth({ ...current, phase: 'active', startedAt: Date.now() });
+        } else if (data.status === 'declined') {
+          cleanupCall(`${current.peer.username} declined the call.`);
+        } else if (data.status === 'expired') {
+          cleanupCall('No answer — the call stopped ringing after 45 seconds.');
+        } else if (data.status === 'ended') {
+          cleanupCall('Call ended.');
+        }
+      } catch { /* transient; next poll retries */ }
+    };
+    poll();
+    const id = window.setInterval(poll, 1000);
+    return () => { alive = false; window.clearInterval(id); };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [call?.id, call?.phase]);
+
+  // Timer tick + hang up cleanly if the tab closes mid-call.
+  useEffect(() => {
+    if (!call) return;
+    const id = window.setInterval(() => setNow(Date.now()), 1000);
+    const onUnload = () => {
+      const current = callRef.current;
+      const token = localStorage.getItem(TOKEN_KEY);
+      if (current?.id && token) {
+        void fetch(`/api/social/calls/${current.id}/end`, {
+          method: 'POST', keepalive: true,
+          headers: { Authorization: `Bearer ${token}` },
+        }).catch(() => { /* ring expiry cleans up */ });
+      }
+    };
+    window.addEventListener('beforeunload', onUnload);
+    return () => {
+      window.clearInterval(id);
+      window.removeEventListener('beforeunload', onUnload);
+    };
+  }, [call]);
+
+  return (
+    <>
+      <audio ref={audioRef} autoPlay playsInline className="hidden" />
+      <div aria-live="polite" className="pointer-events-none fixed right-3 top-20 z-[70] flex w-[min(92vw,340px)] flex-col gap-2 sm:right-5">
+        {toasts.map((toast) => (
+          <div key={toast.id}
+            className="celebration-pop pointer-events-auto flex items-start gap-3 rounded-2xl border border-ink/10 bg-white p-3 shadow-lift">
+            <button type="button" className="flex min-w-0 flex-1 items-start gap-3 text-left"
+              onClick={() => {
+                setToasts((prev) => prev.filter((t) => t.id !== toast.id));
+                openChatFromAlert(toast.from);
+              }}>
+              <UserAvatar user={toast.from} size="h-10 w-10" />
+              <span className="min-w-0">
+                <span className="block truncate text-sm font-semibold">{toast.from.username}</span>
+                <span className="block truncate text-sm text-ink/60">{toast.preview}</span>
+                <span className="block text-[11px] font-medium text-accent">Tap to open chat</span>
+              </span>
+            </button>
+            <button type="button" aria-label="Dismiss message alert"
+              onClick={() => setToasts((prev) => prev.filter((t) => t.id !== toast.id))}
+              className="grid min-h-[36px] min-w-[36px] place-items-center rounded-full text-ink/40 hover:text-ink">
+              <X className="h-4 w-4" />
+            </button>
+          </div>
+        ))}
+        {callNotice && !call && (
+          <p role="status" className="pointer-events-auto rounded-2xl border border-ink/10 bg-ink px-4 py-3 text-sm font-medium text-paper shadow-lift">
+            {callNotice}
+          </p>
+        )}
+      </div>
+
+      {call && (
+        <div role="dialog" aria-modal="false"
+          aria-label={call.phase === 'incoming'
+            ? `Incoming voice call from ${call.peer.username}`
+            : `Voice call with ${call.peer.username}`}
+          className="celebration-pop fixed bottom-4 left-1/2 z-[80] w-[min(94vw,380px)] -translate-x-1/2 rounded-3xl border border-ink/10 bg-white p-5 shadow-lift sm:bottom-6">
+          <div className="flex items-center gap-3">
+            <UserAvatar user={call.peer} size="h-14 w-14" />
+            <div className="min-w-0 flex-1">
+              <p className="truncate font-display text-xl font-semibold">{call.peer.username}</p>
+              <p className="text-sm text-ink/55">
+                {call.phase === 'incoming' && '📞 Incoming voice call…'}
+                {call.phase === 'calling' && (call.busy ? 'Connecting…' : 'Calling… ringing up to 45 seconds')}
+                {call.phase === 'active' && (
+                  <>Voice call · {formatCallTime(now - (call.startedAt || now))}
+                    {call.muted ? ' · muted' : ''}</>
+                )}
+              </p>
+            </div>
+          </div>
+          <p className="mt-3 text-[11px] leading-relaxed text-ink/45">
+            Audio-only, friends-only, peer-to-peer. Wersely never records or
+            monitors calls — you’re responsible for what you say; end, block
+            &amp; report if anything feels wrong.
+          </p>
+          {call.phase === 'incoming' ? (
+            <div className="mt-4 flex gap-2">
+              <button type="button" disabled={call.busy} onClick={acceptCall}
+                className="flex min-h-[48px] flex-1 items-center justify-center gap-2 rounded-full bg-emerald-600 py-2.5 text-sm font-semibold text-white transition hover:bg-emerald-700 active:scale-95 disabled:opacity-50">
+                {call.busy ? <Loader2 className="h-4 w-4 animate-spin" /> : <Phone className="h-4 w-4" />}
+                Accept
+              </button>
+              <button type="button" disabled={call.busy} onClick={declineCall}
+                className="flex min-h-[48px] flex-1 items-center justify-center gap-2 rounded-full bg-red-600 py-2.5 text-sm font-semibold text-white transition hover:bg-red-700 active:scale-95 disabled:opacity-50">
+                <PhoneOff className="h-4 w-4" /> Decline
+              </button>
+            </div>
+          ) : (
+            <div className="mt-4 flex gap-2">
+              <button type="button" onClick={toggleMute} disabled={call.phase !== 'active'}
+                aria-pressed={call.muted}
+                className="flex min-h-[48px] flex-1 items-center justify-center gap-2 rounded-full border border-ink/15 bg-white py-2.5 text-sm font-semibold transition hover:border-accent active:scale-95 disabled:opacity-50">
+                {call.muted ? <MicOff className="h-4 w-4" /> : <Mic className="h-4 w-4" />}
+                {call.muted ? 'Unmute' : 'Mute'}
+              </button>
+              <button type="button" onClick={() => void endCall('Call ended.')}
+                className="flex min-h-[48px] flex-1 items-center justify-center gap-2 rounded-full bg-red-600 py-2.5 text-sm font-semibold text-white transition hover:bg-red-700 active:scale-95">
+                <PhoneOff className="h-4 w-4" /> End call
+              </button>
+            </div>
+          )}
+        </div>
+      )}
+    </>
+  );
+}
+
 export default function SocialPage() {
   const [me, setMe] = useState<SocialUser | null>(null);
   const [checking, setChecking] = useState(true);
@@ -209,6 +778,9 @@ export default function SocialPage() {
   const [deleteError, setDeleteError] = useState('');
   const [deleting, setDeleting] = useState(false);
   const [showReset, setShowReset] = useState(false);
+  const [alertPrefs, setAlertPrefs] = useState<AlertPrefs>(() => loadAlertPrefs());
+  const [notifPerm, setNotifPerm] = useState<string>(
+    () => ('Notification' in window ? Notification.permission : 'unsupported'));
   const lastIdRef = useRef(0);
   const scrollRef = useRef<HTMLDivElement>(null);
 
@@ -399,6 +971,7 @@ export default function SocialPage() {
   };
 
   const logout = async () => {
+    window.dispatchEvent(new CustomEvent('wersely-end-call'));
     try { await api('/api/social/logout', { method: 'POST' }); } catch { /* ignore */ }
     localStorage.removeItem(TOKEN_KEY);
     setMe(null); setChatWith(null); setMessages([]);
@@ -476,6 +1049,35 @@ export default function SocialPage() {
       setError(err instanceof Error ? err.message : 'Could not save your profile.');
     }
   };
+
+  // Toast/notification tap opens that chat (also after navigating here).
+  useEffect(() => {
+    const w = window as unknown as { __werselyOpenChatId?: number };
+    w.__werselyOpenChatId = chatWith?.id;
+    return () => { w.__werselyOpenChatId = undefined; };
+  }, [chatWith]);
+
+  useEffect(() => {
+    if (!me) return;
+    const open = (user: SocialUser) => {
+      setChatWith(user);
+      setMessages([]);
+      setExchanges([]);
+      setShowExchangeForm(false);
+      lastIdRef.current = 0;
+      setChatError('');
+    };
+    const onOpen = (e: Event) => open((e as CustomEvent<SocialUser>).detail);
+    window.addEventListener('wersely-open-chat', onOpen);
+    try {
+      const pending = sessionStorage.getItem(OPEN_CHAT_KEY);
+      if (pending) {
+        sessionStorage.removeItem(OPEN_CHAT_KEY);
+        open(JSON.parse(pending) as SocialUser);
+      }
+    } catch { /* ignore malformed pending chat */ }
+    return () => window.removeEventListener('wersely-open-chat', onOpen);
+  }, [me]);
 
   const openChat = (friend: SocialUser) => {
     setChatWith(friend);
@@ -634,7 +1236,8 @@ export default function SocialPage() {
           disappear after 24 hours</strong> — deleted 24 hours after sending, for
           both people (screenshots can’t be recalled). Want to connect elsewhere?
           Use <strong>Exchange socials</strong> in chat — handles are shared only if both
-          of you agree. Automated filtering isn’t perfect, so block &amp; report are always
+          of you agree. Accepted friends can also make <strong>audio-only voice
+          calls</strong> — peer-to-peer, never recorded or monitored by Wersely. Automated filtering isn’t perfect, so block &amp; report are always
           one tap away. <strong>Wersely cannot guarantee</strong> any user’s identity,
           behaviour or safety, on or off Wersely — you are responsible for your
           own actions and decisions when socialising (who you accept, what you
@@ -873,6 +1476,71 @@ export default function SocialPage() {
                   </button>
                 </div>
               </div>
+              <div className="mt-4 rounded-2xl bg-paper px-3.5 py-3" aria-label="Message alerts and voice calls">
+                <p className="flex items-center gap-1.5 text-sm font-semibold">
+                  <Bell className="h-4 w-4 text-accent" /> Message alerts &amp; voice calls
+                </p>
+                <p className="mt-1 text-xs leading-relaxed text-ink/55">
+                  A popup appears on any Wersely page when a friend messages
+                  you — tap it to open the chat. Voice calls are audio-only,
+                  friends-only and peer-to-peer; Wersely never records them.
+                </p>
+                <div className="mt-2.5 space-y-2 text-sm">
+                  <label className="flex items-start gap-2.5">
+                    <input type="checkbox" checked={alertPrefs.sound}
+                      onChange={(e) => {
+                        const next = { ...alertPrefs, sound: e.target.checked };
+                        setAlertPrefs(next); saveAlertPrefs(next);
+                        if (next.sound) playChime();
+                      }}
+                      className="mt-0.5 h-4 w-4 shrink-0 accent-[#b45309]" />
+                    <span><Volume2 className="mr-1 inline h-3.5 w-3.5" aria-hidden />
+                      Gentle sound for new messages &amp; incoming calls</span>
+                  </label>
+                  <label className="flex items-start gap-2.5">
+                    <input type="checkbox" checked={alertPrefs.hidePreview}
+                      onChange={(e) => {
+                        const next = { ...alertPrefs, hidePreview: e.target.checked };
+                        setAlertPrefs(next); saveAlertPrefs(next);
+                      }}
+                      className="mt-0.5 h-4 w-4 shrink-0 accent-[#b45309]" />
+                    <span>Hide message preview text in popups &amp; notifications
+                      <span className="block text-xs text-ink/55">
+                        Shows only “New message” — safer on shared screens.
+                      </span>
+                    </span>
+                  </label>
+                </div>
+                <div className="mt-3 flex flex-wrap items-center gap-2">
+                  {notifPerm === 'granted' ? (
+                    <span className="text-xs font-semibold text-emerald-700">
+                      ✓ Browser notifications on (while a Wersely tab is open)
+                    </span>
+                  ) : notifPerm === 'denied' ? (
+                    <span className="text-xs font-medium text-ink/55">
+                      Browser notifications are blocked in your browser settings —
+                      in-app popups still work.
+                    </span>
+                  ) : notifPerm === 'unsupported' ? (
+                    <span className="text-xs font-medium text-ink/55">
+                      This browser doesn’t support notifications — in-app popups still work.
+                    </span>
+                  ) : (
+                    <button type="button" className={btnLight}
+                      onClick={async () => {
+                        try {
+                          const perm = await Notification.requestPermission();
+                          setNotifPerm(perm);
+                          if (perm === 'granted') {
+                            setNotice('Browser notifications on — you’ll be alerted when a friend messages you and this tab isn’t focused.');
+                          }
+                        } catch { setNotifPerm('denied'); }
+                      }}>
+                      <Bell className="h-3.5 w-3.5" /> Enable browser notifications
+                    </button>
+                  )}
+                </div>
+              </div>
               <form className="mt-4 flex gap-2" onSubmit={(e) => { e.preventDefault(); search(); }}>
                 <label className="relative min-w-0 flex-1">
                   <Search className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-ink/35" />
@@ -1057,9 +1725,16 @@ export default function SocialPage() {
                   <UserAvatar user={chatWith} />
                   <div className="min-w-0 flex-1">
                     <p className="truncate font-semibold">{chatWith.username}</p>
-                    <p className="text-xs text-ink/50">Unlimited messages · disappear after 24 hours</p>
+                    <p className="text-xs text-ink/50">Unlimited messages · disappear after 24 hours · voice calls friends-only</p>
                     <p className="text-[11px] text-ink/40">🛡️ Screenshot shield on — best-effort only: a browser can’t fully block screenshots, and the other person could photograph their screen.</p>
                   </div>
+                  <button type="button" className={btnDark}
+                    aria-label={`Voice call ${chatWith.username}`}
+                    title="Audio-only voice call (friends-only, never recorded)"
+                    onClick={() => window.dispatchEvent(
+                      new CustomEvent('wersely-start-call', { detail: chatWith }))}>
+                    <Phone className="h-3.5 w-3.5" /> Voice call
+                  </button>
                   <button type="button" className={btnLight}
                     onClick={() => setShowExchangeForm((v) => !v)}>
                     <span className="emoji-bounce inline-block" aria-hidden>🔗</span> Exchange socials

@@ -13,6 +13,9 @@ const CollectionSection = lazy(() =>
   import('./Collection').then((m) => ({ default: m.CollectionSection })),
 );
 const SocialPage = lazy(() => import('./Social'));
+// Message toasts + incoming voice calls on every page (signed-in only).
+const SocialAlerts = lazy(() =>
+  import('./Social').then((m) => ({ default: m.SocialAlerts })));
 import FileOrder from './FileOrder';
 import { Avatar, CelebrationOverlay, GreetingPanel, MemeCard, VibeToggle, useProfile } from './PersonalPanel';
 import { celebrateTool, recordMerge } from './personal';
@@ -343,7 +346,7 @@ const FAQS = [
   ['What happens to my files?', 'Files are processed in a private temporary folder and deleted automatically. Download links work once and expire within minutes. Your documents are never used for training and never kept as an archive.'],
   ['Is the free plan really free?', 'Yes — merging, splitting, organizing, basic compression and image conversion are free, with no forced watermark on your output.'],
   ['How accurate is PDF to Word?', 'It is an honest text-based extraction: words and page breaks are preserved, but exact layout and styling are not. We label it that way instead of pretending otherwise.'],
-  ['Are Friends & Chat live?', 'Yes — Friends & Chat is live now in this deployed edition, not coming soon. Create a free Social profile, send or accept friend requests, and chat with unlimited messages that disappear after 24 hours.'],
+  ['Are Friends & Chat live?', 'Yes — Friends & Chat is live now in this deployed edition, not coming soon. Create a free Social profile, send or accept friend requests, chat with unlimited messages that disappear after 24 hours, and make audio-only voice calls to accepted friends (peer-to-peer, never recorded by Wersely). Message popups can alert you on any page, with optional sound, browser notifications, and a hide-preview privacy toggle.'],
   ['Is Wersely Social safe?', 'Creating a free Social profile is optional (username + password, no email; add a bio and stay open to add friends only if you want). Chat is friends-only after a request is accepted, with unlimited messages, and messages disappear after 24 hours (deleted 24 hours after sending, for both people; screenshots cannot be recalled). Chat has a best-effort screenshot shield (blanks on focus loss/print, PrintScreen blanking, copy lock, viewer watermark), but a browser can’t fully block screenshots and the other person could photograph their screen. Offensive content, phone numbers (any region), emails, bank/OTP/ID details and illegal activity are blocked on the server before delivery, with strikes and mutes for repeat violations. Social handles can be exchanged only when both people consent. Automated filtering is not perfect, so block and report are always available. Wersely provides these safety tools but cannot guarantee any user’s identity, behaviour or safety, on or off Wersely — you are responsible for your own actions and decisions when socialising: who you accept, what you share, and any off-platform contact. Never share phone, password, OTP, money or address; block and report if anything feels wrong.'],
   ['Can I use my own wallpaper?', 'Yes — Background Studio offers the Aurora and Ink Flow themes, and lets you add your own wallpaper. Only upload wallpapers and files you have the rights to use.'],
   ['Which conversions need extra engines?', 'Word/Excel/PowerPoint to PDF uses LibreOffice on the server, and OCR uses OCRmyPDF/Tesseract. If an engine is not installed on a deployment, the tool says so clearly instead of faking a result.'],
@@ -506,7 +509,7 @@ function Home() {
             ['🧰', `${TOOLS.length} working PDF tools`, 'Organize, compress, convert, edit, secure, OCR, compare — each tool really processes your file.', '#/tools', 'Browse tools'],
             ['🔒', 'Privacy by architecture', 'Temporary processing, auto-delete, one-time download links. Documents are never kept or trained on.', '#/privacy', 'How privacy works'],
             ['🎴', 'Characters & ranks', 'Every 2 merges earns an original anime character for your collection and DP.', '#/characters', 'Meet the characters'],
-            ['🤝', 'Friends, safely', 'Optional free Social profile, unlimited friends-only chat, messages disappear after 24 hours, GIFs only, personal-data blocking.', '#/friends', 'Open Friends'],
+            ['🤝', 'Friends, safely', 'Optional free Social profile, unlimited friends-only chat + voice calls, messages disappear after 24 hours, GIFs only, personal-data blocking.', '#/friends', 'Open Friends'],
           ].map(([emoji, name, blurb, href, cta]) => (
             <a key={name} href={href} className="group rounded-2xl border border-ink/5 bg-white p-4 shadow-card transition duration-200 hover:-translate-y-0.5 hover:border-ink/20 hover:shadow-lift focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent">
               <p className="text-2xl" aria-hidden><span className="emoji-float inline-block">{emoji}</span></p>
@@ -546,7 +549,7 @@ function Home() {
         <a href="#/friends" className="mt-5 flex flex-wrap items-center gap-3 rounded-2xl border border-emerald-500/30 bg-emerald-500/10 p-4 shadow-card transition hover:border-emerald-500/60">
           <span className="rounded-full bg-emerald-600 px-2.5 py-1 text-[10px] font-bold uppercase tracking-wider text-white">Live now</span>
           <span className="font-semibold tracking-tight">🤝 Friends &amp; Chat</span>
-          <span className="text-sm text-ink/60">Free Social profile, unlimited friends-only chat, 24-hour disappearing messages — open it today.</span>
+          <span className="text-sm text-ink/60">Free Social profile, unlimited friends-only chat + voice calls, 24-hour disappearing messages — open it today.</span>
         </a>
         <div className="mt-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
           {[['📱','Mobile apps'],['👥','Team workspaces'],['☁️','Cloud import'],['✍️','E-signatures']].map(([emoji,name]) => (
@@ -779,7 +782,7 @@ function ComingSoonPage() {
         <a href="#/friends" className="mt-6 flex flex-wrap items-center gap-3 rounded-2xl border border-emerald-500/30 bg-emerald-500/10 p-5 shadow-card transition hover:border-emerald-500/60">
           <span className="rounded-full bg-emerald-600 px-2.5 py-1 text-[10px] font-bold uppercase tracking-wider text-white">Live now</span>
           <span className="font-semibold tracking-tight">🤝 Friends &amp; Chat is already live</span>
-          <span className="text-sm text-ink/60">Not coming soon — create a free Social profile and chat today: unlimited messages, disappearing after 24 hours, GIFs only, safety blocking.</span>
+          <span className="text-sm text-ink/60">Not coming soon — create a free Social profile and chat today: unlimited messages, disappearing after 24 hours, friends-only voice calls, GIFs only, safety blocking.</span>
         </a>
         <div className="mt-7 grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
           {[
@@ -1070,6 +1073,15 @@ function ToolPage({ tool }: { tool: Tool }) {
 export default function App() {
   const route = useHashRoute();
   const profile = useProfile();
+  const [hasSocial, setHasSocial] = useState(
+    () => Boolean(localStorage.getItem('wersely-social-token')));
+  useEffect(() => {
+    const check = () => setHasSocial(
+      Boolean(localStorage.getItem('wersely-social-token')));
+    const id = window.setInterval(check, 2000);
+    window.addEventListener('storage', check);
+    return () => { window.clearInterval(id); window.removeEventListener('storage', check); };
+  }, []);
   useEffect(() => {
     document.documentElement.dataset.vibe = profile.vibe;
   }, [profile.vibe]);
@@ -1106,6 +1118,11 @@ export default function App() {
       </div>
       <BackgroundStudio />
       <CelebrationOverlay />
+      {hasSocial && (
+        <Suspense fallback={null}>
+          <SocialAlerts />
+        </Suspense>
+      )}
     </div>
   );
 }

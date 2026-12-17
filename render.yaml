@@ -21,3 +21,11 @@ services:
         value: "/app/data/wersely.db"
       - key: SOCIAL_BURST_PER_MINUTE
         value: "30"
+      # Voice calls: STUN works for most networks; set TURN_* (your own
+      # coturn or a TURN provider) so strict-NAT users can connect too.
+      - key: TURN_URLS
+        sync: false
+      - key: TURN_USERNAME
+        sync: false
+      - key: TURN_CREDENTIAL
+        sync: false

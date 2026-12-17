@@ -927,6 +927,224 @@ check("summary/terms/privacy carry screenshot-shield honesty",
       and "Screenshot protection is best-effort" in r.json()["privacy"])
 
 
+# ---------------------------------------------------------- voice calls
+# WebRTC signaling only: auth + accepted-friends + block checks on every
+# step, ringing expiry, rate limit, no persisted call metadata.
+OFFER = "v=0\r\no=- 1 2 IN IP4 127.0.0.1\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\na=rtpmap:111 opus/48000/2\r\n"
+ANSWER = "v=0\r\no=- 3 4 IN IP4 127.0.0.1\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\na=rtpmap:111 opus/48000/2\r\n"
+VIDEO_SDP = OFFER + "m=video 9 UDP/TLS/RTP/SAVPF 96\r\n"
+
+vc_a, VA = register("voice_asha")
+vc_b, VB = register("voice_ben")
+vc_c, VC = register("voice_cora")  # stranger to asha
+client.post("/api/social/friends/request", headers=VA,
+            json={"username": "voice_ben"})
+_r = client.get("/api/social/friends", headers=VB)
+_fid = [u for u in _r.json()["incoming"]
+        if u["username"] == "voice_asha"][0]["friendship_id"]
+client.post(f"/api/social/friends/{_fid}/accept", headers=VB)
+
+r = client.get("/api/social/calls/config")
+check("call config requires auth", r.status_code == 401)
+r = client.get("/api/social/calls/config", headers=VA)
+check("call config: audio-only, no recording, public STUN, 45s ring",
+      r.status_code == 200 and r.json()["audio_only"] is True
+      and r.json()["recording"] is False
+      and r.json()["ring_timeout_seconds"] == 45
+      and any("stun:" in str(s.get("urls")) for s in r.json()["ice_servers"])
+      and r.json()["turn_configured"] is False)
+os.environ["TURN_URLS"] = "turn:turn.example.com:3478"
+os.environ["TURN_USERNAME"] = "wersely"
+os.environ["TURN_CREDENTIAL"] = "test-only-credential"
+r = client.get("/api/social/calls/config", headers=VA)
+check("TURN env config is served to signed-in browsers",
+      r.json()["turn_configured"] is True
+      and any(s.get("username") == "wersely"
+              for s in r.json()["ice_servers"]))
+for _k in ("TURN_URLS", "TURN_USERNAME", "TURN_CREDENTIAL"):
+    os.environ.pop(_k, None)
+
+r = client.post(f"/api/social/calls/{vc_b['id']}", json={"sdp_offer": OFFER})
+check("starting a call requires auth", r.status_code == 401)
+r = client.post(f"/api/social/calls/{vc_c['id']}", headers=VA,
+                json={"sdp_offer": OFFER})
+check("cannot call a non-friend", r.status_code == 403)
+r = client.post(f"/api/social/calls/{vc_a['id']}", headers=VA,
+                json={"sdp_offer": OFFER})
+check("cannot call yourself", r.status_code == 400)
+r = client.post("/api/social/calls/999999", headers=VA,
+                json={"sdp_offer": OFFER})
+check("cannot call unknown user", r.status_code == 404)
+r = client.post(f"/api/social/calls/{vc_b['id']}", headers=VA,
+                json={"sdp_offer": VIDEO_SDP})
+check("video SDP refused (audio-only)", r.status_code == 400)
+r = client.post(f"/api/social/calls/{vc_b['id']}", headers=VA,
+                json={"sdp_offer": "not an sdp at all, honestly"})
+check("garbage SDP refused", r.status_code == 400)
+
+r = client.post(f"/api/social/calls/{vc_b['id']}", headers=VA,
+                json={"sdp_offer": OFFER})
+check("friend call starts ringing", r.status_code == 200
+      and r.json()["status"] == "ringing", r.text[:120])
+call_id = r.json()["call_id"]
+r = client.get("/api/social/calls/incoming", headers=VB)
+check("callee sees incoming call with offer",
+      len(r.json()["calls"]) == 1
+      and r.json()["calls"][0]["from"]["username"] == "voice_asha"
+      and r.json()["calls"][0]["sdp_offer"] == OFFER)
+r = client.get("/api/social/calls/incoming", headers=VA)
+check("caller has no incoming call", r.json()["calls"] == [])
+r = client.post(f"/api/social/calls/{vc_a['id']}", headers=VB,
+                json={"sdp_offer": OFFER})
+check("busy: second call while ringing refused", r.status_code == 409)
+r = client.get(f"/api/social/calls/{call_id}", headers=VC)
+check("non-participant cannot see call status", r.status_code == 404)
+r = client.post(f"/api/social/calls/{call_id}/end", headers=VC)
+check("non-participant cannot end call", r.status_code == 404)
+r = client.post(f"/api/social/calls/{call_id}/answer", headers=VA,
+                json={"sdp_answer": ANSWER})
+check("caller cannot answer own call", r.status_code == 403)
+r = client.post(f"/api/social/calls/{call_id}/ice", headers=VA, json={
+    "candidate": "candidate:1 1 udp 2122260223 192.0.2.1 5000 typ host",
+    "sdp_mid": "0", "sdp_mline_index": 0})
+check("caller ICE accepted", r.status_code == 200 and r.json()["seq"] == 1)
+r = client.post(f"/api/social/calls/{call_id}/ice", headers=VC, json={
+    "candidate": "candidate:9 1 udp 1 192.0.2.9 5000 typ host"})
+check("non-participant ICE refused", r.status_code == 404)
+r = client.post(f"/api/social/calls/{call_id}/answer", headers=VB,
+                json={"sdp_answer": ANSWER})
+check("callee answers", r.status_code == 200
+      and r.json()["status"] == "active")
+r = client.get(f"/api/social/calls/{call_id}", headers=VA)
+check("caller receives answer SDP + active status",
+      r.json()["status"] == "active" and r.json()["sdp_answer"] == ANSWER)
+r = client.get(f"/api/social/calls/{call_id}", headers=VB)
+check("callee gets caller ICE, not own answer back",
+      r.json()["sdp_answer"] is None
+      and len(r.json()["peer_ice"]) == 1
+      and r.json()["ice_next"] == 1)
+r = client.get(f"/api/social/calls/{call_id}?ice_after=1", headers=VB)
+check("ICE cursor avoids duplicates", r.json()["peer_ice"] == [])
+r = client.post(f"/api/social/calls/{call_id}/ice", headers=VB, json={
+    "candidate": "candidate:2 1 udp 2122260223 192.0.2.2 5001 typ host",
+    "sdp_mid": "0", "sdp_mline_index": 0})
+check("callee ICE accepted", r.status_code == 200)
+r = client.post(f"/api/social/calls/{call_id}/end", headers=VB)
+check("either side can end call", r.status_code == 200
+      and r.json()["status"] == "ended")
+r = client.get(f"/api/social/calls/{call_id}", headers=VA)
+check("caller poll learns call ended", r.json()["status"] == "ended")
+_rec = social._calls.get(call_id, {})
+check("signaling erased after end (no stored SDP/ICE/history)",
+      _rec.get("offer") is None and _rec.get("answer") is None
+      and _rec.get("ice") == {})
+
+# decline flow
+r = client.post(f"/api/social/calls/{vc_b['id']}", headers=VA,
+                json={"sdp_offer": OFFER})
+decline_id = r.json()["call_id"]
+r = client.post(f"/api/social/calls/{decline_id}/decline", headers=VB)
+check("callee can decline", r.json()["status"] == "declined")
+r = client.get(f"/api/social/calls/{decline_id}", headers=VA)
+check("caller poll learns decline", r.json()["status"] == "declined")
+r = client.get("/api/social/calls/incoming", headers=VB)
+check("declined call stops ringing", r.json()["calls"] == [])
+
+# ringing expiry (45s): force the deadline into the past
+r = client.post(f"/api/social/calls/{vc_b['id']}", headers=VA,
+                json={"sdp_offer": OFFER})
+expire_id = r.json()["call_id"]
+with social._calls_lock:
+    social._calls[expire_id]["expires_at"] = social.time.time() - 1
+r = client.get("/api/social/calls/incoming", headers=VB)
+check("expired ring no longer incoming", r.json()["calls"] == [])
+r = client.post(f"/api/social/calls/{expire_id}/answer", headers=VB,
+                json={"sdp_answer": ANSWER})
+check("answering after ring expiry refused", r.status_code == 410)
+r = client.get(f"/api/social/calls/{expire_id}", headers=VA)
+check("caller poll learns ring expired", r.json()["status"] == "expired")
+
+# blocked users cannot call; blocking mid-ring ends the call
+vc_d, VD = register("voice_dev")
+vc_e, VE = register("voice_ela")
+client.post("/api/social/friends/request", headers=VD,
+            json={"username": "voice_ela"})
+_r = client.get("/api/social/friends", headers=VE)
+_fid = [u for u in _r.json()["incoming"]
+        if u["username"] == "voice_dev"][0]["friendship_id"]
+client.post(f"/api/social/friends/{_fid}/accept", headers=VE)
+r = client.post(f"/api/social/calls/{vc_e['id']}", headers=VD,
+                json={"sdp_offer": OFFER})
+block_call_id = r.json()["call_id"]
+client.post(f"/api/social/friends/{vc_d['id']}/block", headers=VE)
+r = client.get("/api/social/calls/incoming", headers=VE)
+check("blocking ends ringing call", r.json()["calls"] == [])
+r = client.get(f"/api/social/calls/{block_call_id}", headers=VD)
+check("blocked caller sees call ended", r.json()["status"] == "ended")
+r = client.post(f"/api/social/calls/{vc_e['id']}", headers=VD,
+                json={"sdp_offer": OFFER})
+check("blocked user cannot call", r.status_code == 403)
+r = client.post(f"/api/social/calls/{vc_d['id']}", headers=VE,
+                json={"sdp_offer": OFFER})
+check("cannot call someone you blocked", r.status_code == 403)
+
+# call-start rate limit
+vc_f, VF = register("voice_femi")
+vc_g, VG = register("voice_gus")
+client.post("/api/social/friends/request", headers=VF,
+            json={"username": "voice_gus"})
+_r = client.get("/api/social/friends", headers=VG)
+_fid = [u for u in _r.json()["incoming"]
+        if u["username"] == "voice_femi"][0]["friendship_id"]
+client.post(f"/api/social/friends/{_fid}/accept", headers=VG)
+_old_limit = social.CALLS_PER_10_MINUTES
+social.CALLS_PER_10_MINUTES = 2
+try:
+    for _i in range(2):
+        _r = client.post(f"/api/social/calls/{vc_g['id']}", headers=VF,
+                         json={"sdp_offer": OFFER})
+        client.post(f"/api/social/calls/{_r.json()['call_id']}/end",
+                    headers=VF)
+    r = client.post(f"/api/social/calls/{vc_g['id']}", headers=VF,
+                    json={"sdp_offer": OFFER})
+    check("call-start rate limit enforced", r.status_code == 429)
+finally:
+    social.CALLS_PER_10_MINUTES = _old_limit
+
+# message-toast data: conversations expose last id/sender + me_id
+client.post(f"/api/social/chat/{vc_b['id']}", headers=VA,
+            json={"body": "toast preview hello"})
+r = client.get("/api/social/conversations", headers=VB)
+_entry = [u for u in r.json()["conversations"]
+          if u["username"] == "voice_asha"][0]
+check("conversations carry toast fields (me/last id/last sender)",
+      r.json()["me_id"] == vc_b["id"]
+      and _entry["last_sender_id"] == vc_a["id"]
+      and isinstance(_entry["last_message_id"], int)
+      and _entry["last_message"] == "toast preview hello")
+
+r = client.get("/api/social/rules")
+_vc = r.json().get("voice_calls", "")
+check("rules explain voice calls honestly",
+      "audio-only" in _vc and "accepted friends" in _vc
+      and "never recorded" in _vc and "blocked users cannot call" in _vc
+      and "45 seconds" in _vc and "TURN" in _vc
+      and "block and report" in _vc)
+check("rules explain message alerts + hide-preview",
+      "hide preview" in r.json().get("message_alerts", "")
+      and "own" in r.json().get("message_alerts", ""))
+check("terms/privacy carry voice-call responsibility",
+      any("voice-call" in t and "does not record or monitor" in t
+          for t in r.json()["terms"])
+      and "never recorded, monitored or stored" in r.json()["privacy"])
+r = client.get("/api/health")
+check("health advertises voice calls",
+      r.json()["social"]["voice_calls"] is True)
+check("microphone allowed for own origin only, camera off",
+      "microphone=(self)" in r.headers.get("permissions-policy", "")
+      and "camera=()" in r.headers.get("permissions-policy", ""))
+
+
 print(f"\n{len(PASS)} passed, {len(FAIL)} failed")
 if FAIL:
     print("FAILED:", ", ".join(FAIL))

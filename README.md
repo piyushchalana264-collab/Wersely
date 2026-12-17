@@ -90,7 +90,7 @@ People-directory discovery/exclusions, rank display toggle, region never exposed
 | Protect (AES-256), Unlock, Redact (true removal), Security check | ✅ Working | PyMuPDF / pypdf |
 | Repair, Compare (text diff), Metadata view/edit, File info | ✅ Working | PyMuPDF |
 | OCR | ✅ Working **with OCRmyPDF + Tesseract** | Included in Docker image; clear 503 otherwise |
-| Wersely Social (optional free profile) | ✅ Working | No-email profile with optional bio, open-to-add-friends toggle + People directory, friend requests, chat only after accept, **unlimited messages/day**, **messages disappear after 24 hours** (deleted from the live DB 24h after sending, for both people; report/moderation metadata kept without message text), server-side safety blocks offensive/personal-data/illegal messages pre-delivery + strikes/mute, consent-based social-handle exchange, text + built-in original GIF picker only (no attachments), block/report, permanent self-service account deletion (password + confirmation, full cascade, username reusable) + reset-this-device. SQLite storage |
+| Wersely Social (optional free profile) | ✅ Working | No-email profile with optional bio, open-to-add-friends toggle + People directory, friend requests, chat only after accept, **unlimited messages/day**, **messages disappear after 24 hours** (deleted from the live DB 24h after sending, for both people; report/moderation metadata kept without message text), server-side safety blocks offensive/personal-data/illegal messages pre-delivery + strikes/mute, consent-based social-handle exchange, text + built-in original GIF picker only (no attachments), **audio-only WebRTC voice calls between accepted friends** (peer-to-peer, signaling-only server, never recorded/monitored, 45s ring expiry, blocked users cannot call), message-arrival toasts on any page (optional sound/browser notifications, hide-preview toggle), block/report, permanent self-service account deletion (password + confirmation, full cascade, username reusable) + reset-this-device. SQLite storage |
 | Subscriptions, payments | 🚧 Architecture only | Freemium pricing UI present; **no fake checkout**. Payment gateway integration is a later phase |
 | Visual page-thumbnail organizer / PDF.js preview | 🚧 Later phase | Organize currently uses page-order input with file reordering in the upload list |
 
@@ -126,6 +126,30 @@ People-directory discovery/exclusions, rank display toggle, region never exposed
   before they expire.
   Social handles move only via consent-based Exchange socials (both accept,
   consent record stored, revocable, decline cooldown).
+- **Voice calls:** WebRTC audio-only, peer-to-peer, accepted friends
+  only. The server relays signaling (SDP/ICE) after auth + friendship +
+  block checks on every step, holds it **in memory only**, and erases it
+  when the call ends/declines or ringing expires (45s default,
+  `SOCIAL_CALL_RING_SECONDS`). Audio is **never recorded, monitored,
+  transcribed or stored**, and no call history is kept. Call starts are
+  rate-limited (`SOCIAL_CALLS_PER_10_MINUTES`, default 6) and one active
+  call per user is enforced (busy otherwise); blocking ends any live
+  call. Public STUN is the default; **some strict NAT/firewall networks
+  need a TURN relay** — set `TURN_URLS`/`TURN_USERNAME`/`TURN_CREDENTIAL`
+  (your own coturn or a TURN provider; prefer short-lived credentials —
+  they are sent to signed-in browsers so they can connect). With TURN,
+  encrypted media may relay through it; it cannot listen in. Microphone
+  permission is requested by the browser only on call start/accept
+  (`Permissions-Policy: microphone=(self)`, camera stays off). Signaling
+  is in-memory, so run **one server process** (the shipped Docker/Render
+  setup) or add sticky sessions/shared signaling before scaling out.
+- **Message alerts:** signed-in users get an in-app toast on any page
+  when a friend messages them (sender DP/name + short preview, tap opens
+  that chat, auto-dismiss, max 3 stacked; never for own messages or the
+  open chat). Optional gentle sound and opt-in browser Notifications
+  (Friends profile settings; only while a Wersely tab is open — there is
+  no push server), plus a hide-preview privacy toggle. Preferences live
+  only in the browser.
 - **Socialising responsibility:** Wersely provides safety tools
   (friends-only chat, server-side blocking, consent-based exchange,
   block/report) but **cannot guarantee** the identity, behaviour or safety
@@ -183,6 +207,10 @@ People-directory discovery/exclusions, rank display toggle, region never exposed
 | `SOCIAL_SESSION_DAYS` | `30` | Social session lifetime |
 | `SOCIAL_SEVERE_MUTE_DAYS` | `30` | Immediate mute for child-safety violations |
 | `SOCIAL_EXCHANGE_COOLDOWN_HOURS` | `24` | Wait before re-requesting a declined/revoked social exchange |
+| `STUN_URLS` | Google public STUN | Comma-separated STUN servers for voice calls |
+| `TURN_URLS` / `TURN_USERNAME` / `TURN_CREDENTIAL` | _(unset)_ | Optional TURN relay for strict-NAT voice calls (see Privacy & security) |
+| `SOCIAL_CALL_RING_SECONDS` | `45` | Voice-call ringing timeout |
+| `SOCIAL_CALLS_PER_10_MINUTES` | `6` | Voice-call start rate limit per user |
 
 ## Project structure
 
@@ -307,6 +335,11 @@ Made with ❤️
   free-plan service purges on wake and expired rows are never shown.
   Report rows keep who/when/reason with `message_id` cleared on purge —
   review/report harmful content before it expires.
+- **Voice calls:** not recorded/monitored and no call history, so you
+  cannot review what was said — block/report is the remedy, and the copy
+  says so. Configure TURN (above) if users on strict networks report
+  calls failing to connect; test with two real accounts on different
+  networks after deploying.
 - **Screenshot shield:** best-effort only (focus-loss/print blanking,
   PrintScreen blank + clipboard-clear attempt, copy lock, viewer
   watermark). It cannot guarantee a blank OS screenshot and cannot

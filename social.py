@@ -41,6 +41,12 @@ with an ephemeral disk (e.g. Render free plan) accounts/chats reset when
 the service redeploys or restarts — see README. The schema is plain SQL
 and ports to Postgres with minimal changes.
 
+Voice calls are WebRTC audio-only and peer-to-peer between accepted
+friends: this server relays only signaling (offer/answer/ICE) after
+auth + friendship + block checks, keeps it in memory only, and purges
+it when the call ends or ringing expires (45s default). Audio is never
+recorded, monitored or stored by Wersely. Blocked users cannot call.
+
 Account deletion is self-service and permanent: after password +
 explicit confirmation, the account row and every dependent social record
 (sessions, friendships/requests, blocks, messages sent or received,
@@ -76,7 +82,7 @@ BURST_PER_MINUTE = int(os.getenv("SOCIAL_BURST_PER_MINUTE", "30"))
 SESSION_DAYS = int(os.getenv("SOCIAL_SESSION_DAYS", "30"))
 MUTE_DURATIONS = [3600, 86400, 7 * 86400]  # 1h, 24h, 7d (escalating)
 SEVERE_MUTE_SECONDS = int(os.getenv("SOCIAL_SEVERE_MUTE_DAYS", "30")) * 86400
-TERMS_VERSION = "2026-12-17.6"
+TERMS_VERSION = "2026-12-18.1"
 MESSAGE_TTL_SECONDS = 24 * 3600  # messages disappear after 24 hours
 MESSAGE_CLEANUP_SECONDS = int(
     os.getenv("SOCIAL_MESSAGE_CLEANUP_SECONDS", "3600"))
@@ -86,6 +92,77 @@ EXCHANGE_COOLDOWN_SECONDS = int(
 # phone numbers. WhatsApp/Telegram/Signal stay blocked in free chat too.
 EXCHANGE_PLATFORMS = {"Instagram", "X", "YouTube", "LinkedIn", "Facebook",
                       "Snapchat", "Discord", "GitHub"}
+# Voice calls (WebRTC, audio-only, peer-to-peer). The server only relays
+# signaling (SDP offer/answer + ICE candidates) between accepted friends;
+# audio flows directly between the two browsers (or via a TURN relay the
+# owner configures) and is NEVER recorded, monitored or stored. Signaling
+# state is in-memory only and purged when a call ends/expires, so no call
+# history or metadata is persisted. Single-instance note: in-memory
+# signaling assumes one server process (the shipped Docker/Render setup);
+# multi-replica deployments need sticky sessions or a shared signaling bus.
+CALL_RING_SECONDS = int(os.getenv("SOCIAL_CALL_RING_SECONDS", "45"))
+CALL_MAX_SECONDS = int(os.getenv("SOCIAL_CALL_MAX_SECONDS", str(4 * 3600)))
+CALLS_PER_10_MINUTES = int(os.getenv("SOCIAL_CALLS_PER_10_MINUTES", "6"))
+CALL_SIGNAL_PER_MINUTE = int(os.getenv("SOCIAL_CALL_SIGNAL_PER_MINUTE", "600"))
+_CALL_TERMINAL_KEEP_SECONDS = 120
+_calls: dict[str, dict] = {}
+_calls_lock = threading.Lock()
+_call_starts: dict[int, deque] = defaultdict(deque)
+_call_signal_hits: dict[int, deque] = defaultdict(deque)
+
+
+def _call_gc(now: float | None = None) -> None:
+    """Expire ringing calls, cap call length, purge terminal signaling.
+    Caller must hold _calls_lock."""
+    now = time.time() if now is None else now
+    for call_id in list(_calls):
+        call = _calls[call_id]
+        if call["status"] == "ringing" and now >= call["expires_at"]:
+            call["status"] = "expired"
+            call["ended_at"] = now
+            call["offer"] = call["answer"] = None
+            call["ice"] = {}
+        elif (call["status"] == "active" and call["answered_at"]
+              and now - call["answered_at"] > CALL_MAX_SECONDS):
+            call["status"] = "ended"
+            call["ended_at"] = now
+            call["offer"] = call["answer"] = None
+            call["ice"] = {}
+        if (call["status"] in ("declined", "ended", "expired")
+                and call["ended_at"]
+                and now - call["ended_at"] > _CALL_TERMINAL_KEEP_SECONDS):
+            del _calls[call_id]
+
+
+def _end_call_record(call: dict, status: str, now: float) -> None:
+    call["status"] = status
+    call["ended_at"] = now
+    # SDP/ICE can contain network addresses — erase as soon as the call
+    # is over; only a short-lived status tombstone remains so the other
+    # side's poll can learn the outcome.
+    call["offer"] = call["answer"] = None
+    call["ice"] = {}
+
+
+def _purge_user_calls(user_id: int) -> None:
+    """Account deletion: erase every signaling record involving the user."""
+    with _calls_lock:
+        for call_id in [cid for cid, c in _calls.items()
+                        if user_id in (c["caller_id"], c["callee_id"])]:
+            del _calls[call_id]
+        _call_starts.pop(user_id, None)
+        _call_signal_hits.pop(user_id, None)
+
+
+def _end_calls_between(a: int, b: int) -> None:
+    """Blocking someone immediately ends any ringing/active call."""
+    now = time.time()
+    with _calls_lock:
+        _call_gc(now)
+        for call in _calls.values():
+            if {call["caller_id"], call["callee_id"]} == {a, b} and \
+                    call["status"] in ("ringing", "active"):
+                _end_call_record(call, "ended", now)
 
 router = APIRouter(prefix="/api/social", tags=["social"])
 _init_lock = threading.Lock()
@@ -698,6 +775,7 @@ def _delete_account(body: DeleteAccountIn,
             conn.execute("DELETE FROM users WHERE id = ?", (uid,))
     finally:
         conn.close()
+    _purge_user_calls(uid)
     # Drop in-memory traces too (anti-spam burst + login/delete throttles).
     with _burst_lock:
         _burst.pop(uid, None)
@@ -1366,6 +1444,7 @@ def block_user(other_id: int, authorization: str | None = Header(default=None)):
         conn.execute("DELETE FROM friendships WHERE user_low = ? AND user_high = ?",
                      (low, high))
         conn.commit()
+        _end_calls_between(user["id"], other_id)
         return {"ok": True, "relationship": "blocked"}
     finally:
         conn.close()
@@ -1703,13 +1782,25 @@ def conversations(authorization: str | None = Header(default=None)):
                         WHERE ((m.sender_id = ? AND m.recipient_id = u.id)
                            OR (m.sender_id = u.id AND m.recipient_id = ?))
                           AND m.created_at > ?
-                        ORDER BY m.id DESC LIMIT 1) AS last_at
+                        ORDER BY m.id DESC LIMIT 1) AS last_at,
+                      (SELECT id FROM messages m
+                        WHERE ((m.sender_id = ? AND m.recipient_id = u.id)
+                           OR (m.sender_id = u.id AND m.recipient_id = ?))
+                          AND m.created_at > ?
+                        ORDER BY m.id DESC LIMIT 1) AS last_message_id,
+                      (SELECT sender_id FROM messages m
+                        WHERE ((m.sender_id = ? AND m.recipient_id = u.id)
+                           OR (m.sender_id = u.id AND m.recipient_id = ?))
+                          AND m.created_at > ?
+                        ORDER BY m.id DESC LIMIT 1) AS last_sender_id
                FROM friendships f
                JOIN users u ON u.id = CASE WHEN f.user_low = ? THEN f.user_high
                                            ELSE f.user_low END
                WHERE (f.user_low = ? OR f.user_high = ?) AND f.status = 'accepted'
                ORDER BY last_at DESC, u.username""",
             (user["id"], user["id"], cutoff,
+             user["id"], user["id"], cutoff,
+             user["id"], user["id"], cutoff,
              user["id"], user["id"], cutoff,
              user["id"], user["id"], user["id"]),
         ).fetchall()
@@ -1719,12 +1810,329 @@ def conversations(authorization: str | None = Header(default=None)):
             entry["friendship_id"] = r["fid"]
             entry["last_message"] = r["last_body"]
             entry["last_at"] = r["last_at"]
+            # Lets the in-app message toast detect genuinely new incoming
+            # messages (and ignore your own / already-seen ones).
+            entry["last_message_id"] = r["last_message_id"]
+            entry["last_sender_id"] = r["last_sender_id"]
             out.append(entry)
-        return {"ok": True, "conversations": out,
+        return {"ok": True, "me_id": user["id"], "conversations": out,
                 "messages_per_day": "unlimited",
                 "message_ttl_hours": MESSAGE_TTL_SECONDS // 3600}
     finally:
         conn.close()
+
+
+
+# ------------------------------------------------------------ voice calls
+# WebRTC audio-only, peer-to-peer, accepted friends only. This server is
+# a signaling relay only: it authenticates both sides, checks friendship
+# and blocks on every step, rate-limits call starts and signaling, and
+# holds offer/answer/ICE in memory just long enough to connect the two
+# browsers. Audio never passes through or is stored/recorded/monitored
+# by Wersely (with owner-configured TURN, encrypted media may relay via
+# that TURN server, which still cannot listen in). Ringing expires after
+# CALL_RING_SECONDS (45s default). No call history is persisted.
+class CallStartIn(BaseModel):
+    sdp_offer: str = Field(min_length=10, max_length=30000)
+
+
+class CallAnswerIn(BaseModel):
+    sdp_answer: str = Field(min_length=10, max_length=30000)
+
+
+class IceCandidateIn(BaseModel):
+    candidate: str = Field(default="", max_length=1000)
+    sdp_mid: str | None = Field(default=None, max_length=64)
+    sdp_mline_index: int | None = Field(default=None, ge=0, le=16)
+    username_fragment: str | None = Field(default=None, max_length=64)
+
+
+def _clean_audio_sdp(sdp: str) -> str:
+    """Audio-only enforcement: a real SDP with an audio section and no
+    video section. Anything else is refused before it is relayed."""
+    if "v=0" not in sdp or "m=audio" not in sdp or "m=video" in sdp:
+        raise HTTPException(
+            400, "Voice calls are audio-only — that call offer was refused.")
+    return sdp
+
+
+def _call_signal_guard(user_id: int) -> None:
+    now = time.time()
+    with _calls_lock:
+        q = _call_signal_hits[user_id]
+        while q and q[0] < now - 60:
+            q.popleft()
+        if len(q) >= CALL_SIGNAL_PER_MINUTE:
+            raise HTTPException(429, "Too many call signals — please wait.")
+        q.append(now)
+
+
+def _call_start_guard(user_id: int) -> None:
+    now = time.time()
+    with _calls_lock:
+        q = _call_starts[user_id]
+        while q and q[0] < now - 600:
+            q.popleft()
+        if len(q) >= CALLS_PER_10_MINUTES:
+            raise HTTPException(
+                429, "Too many call attempts — please wait a few minutes "
+                     "before calling again.")
+        q.append(now)
+
+
+def _ice_servers() -> tuple[list[dict], bool]:
+    """STUN by default (public); TURN only if the owner configures it.
+    Honest limit: STUN alone cannot connect some strict NAT/firewall
+    networks — those calls need a TURN server (see README)."""
+    stun = [u.strip() for u in os.getenv(
+        "STUN_URLS",
+        "stun:stun.l.google.com:19302,stun:stun1.l.google.com:19302",
+    ).split(",") if u.strip()]
+    servers: list[dict] = [{"urls": stun}] if stun else []
+    turn = [u.strip() for u in os.getenv("TURN_URLS", "").split(",")
+            if u.strip()]
+    if turn:
+        entry: dict = {"urls": turn}
+        username = os.getenv("TURN_USERNAME", "").strip()
+        credential = os.getenv("TURN_CREDENTIAL", "").strip()
+        if username:
+            entry["username"] = username
+        if credential:
+            entry["credential"] = credential
+        servers.append(entry)
+    return servers, bool(turn)
+
+
+@router.get("/calls/config")
+def call_config(authorization: str | None = Header(default=None)):
+    _current_user(authorization)
+    servers, turn_configured = _ice_servers()
+    return {
+        "ok": True,
+        "audio_only": True,
+        "recording": False,
+        "ring_timeout_seconds": CALL_RING_SECONDS,
+        "ice_servers": servers,
+        "turn_configured": turn_configured,
+        "note": ("Calls are peer-to-peer and never recorded by Wersely. "
+                 "Some strict networks need a TURN server; without one "
+                 "configured, those calls may fail to connect."),
+    }
+
+
+@router.post("/calls/{other_id}")
+def start_call(other_id: int, body: CallStartIn,
+               authorization: str | None = Header(default=None)):
+    user = _current_user(authorization)
+    _call_signal_guard(user["id"])
+    if other_id == user["id"]:
+        raise HTTPException(400, "You cannot call yourself.")
+    offer = _clean_audio_sdp(body.sdp_offer)
+    conn = _db()
+    try:
+        # 404 unknown user, 403 blocked or not accepted friends.
+        other = _require_friends(conn, user["id"], other_id)
+    finally:
+        conn.close()
+    now = time.time()
+    if user["muted_until"] > now:
+        raise HTTPException(
+            403, "Calling is paused while your chat is muted after "
+                 "repeated blocked messages.")
+    _call_start_guard(user["id"])
+    with _calls_lock:
+        _call_gc(now)
+        for call in _calls.values():
+            if call["status"] in ("ringing", "active") and (
+                    user["id"] in (call["caller_id"], call["callee_id"])
+                    or other_id in (call["caller_id"], call["callee_id"])):
+                raise HTTPException(
+                    409, "One of you is already in a call — please try "
+                         "again in a moment.")
+        call_id = secrets.token_urlsafe(18)
+        _calls[call_id] = {
+            "id": call_id,
+            "caller_id": user["id"],
+            "callee_id": other_id,
+            "status": "ringing",
+            "created_at": now,
+            "expires_at": now + CALL_RING_SECONDS,
+            "answered_at": None,
+            "ended_at": None,
+            "offer": offer,
+            "answer": None,
+            "ice": {},
+        }
+    return {"ok": True, "call_id": call_id, "status": "ringing",
+            "with": _public_user(other, "friends"),
+            "expires_at": now + CALL_RING_SECONDS,
+            "ring_timeout_seconds": CALL_RING_SECONDS}
+
+
+@router.get("/calls/incoming")
+def incoming_calls(authorization: str | None = Header(default=None)):
+    user = _current_user(authorization)
+    _call_signal_guard(user["id"])
+    now = time.time()
+    with _calls_lock:
+        _call_gc(now)
+        ringing = [c for c in _calls.values()
+                   if c["callee_id"] == user["id"]
+                   and c["status"] == "ringing"]
+    if not ringing:
+        return {"ok": True, "calls": []}
+    conn = _db()
+    try:
+        out = []
+        for call in ringing:
+            # Re-check at ring time: a block/unfriend since the call
+            # started must stop it ringing.
+            try:
+                caller = _require_friends(conn, user["id"],
+                                          call["caller_id"])
+            except HTTPException:
+                _end_calls_between(user["id"], call["caller_id"])
+                continue
+            out.append({
+                "call_id": call["id"],
+                "from": _public_user(caller, "friends"),
+                "sdp_offer": call["offer"],
+                "expires_at": call["expires_at"],
+                "created_at": call["created_at"],
+            })
+        return {"ok": True, "calls": out}
+    finally:
+        conn.close()
+
+
+def _call_for_participant(call_id: str, user_id: int) -> dict:
+    with _calls_lock:
+        _call_gc()
+        call = _calls.get(call_id)
+        if call is None or user_id not in (call["caller_id"],
+                                           call["callee_id"]):
+            # Same answer for unknown and not-yours: no probing.
+            raise HTTPException(404, "Call not found.")
+        return call
+
+
+@router.get("/calls/{call_id}")
+def call_status(call_id: str, ice_after: int = 0,
+                authorization: str | None = Header(default=None)):
+    user = _current_user(authorization)
+    _call_signal_guard(user["id"])
+    call = _call_for_participant(call_id, user["id"])
+    peer_id = (call["callee_id"] if user["id"] == call["caller_id"]
+               else call["caller_id"])
+    with _calls_lock:
+        _call_gc()
+        peer_ice = [c for c in call["ice"].get(peer_id, [])
+                    if c["seq"] > ice_after]
+        return {
+            "ok": True,
+            "call_id": call_id,
+            "status": call["status"],
+            "i_am_caller": user["id"] == call["caller_id"],
+            "peer_id": peer_id,
+            "expires_at": call["expires_at"],
+            "answered_at": call["answered_at"],
+            # Only the caller receives the answer SDP.
+            "sdp_answer": (call["answer"]
+                           if user["id"] == call["caller_id"] else None),
+            "peer_ice": peer_ice,
+            "ice_next": peer_ice[-1]["seq"] if peer_ice else ice_after,
+        }
+
+
+@router.post("/calls/{call_id}/answer")
+def answer_call(call_id: str, body: CallAnswerIn,
+                authorization: str | None = Header(default=None)):
+    user = _current_user(authorization)
+    _call_signal_guard(user["id"])
+    answer = _clean_audio_sdp(body.sdp_answer)
+    call = _call_for_participant(call_id, user["id"])
+    if user["id"] != call["callee_id"]:
+        raise HTTPException(403, "Only the person being called can answer.")
+    conn = _db()
+    try:
+        _require_friends(conn, user["id"], call["caller_id"])
+    finally:
+        conn.close()
+    now = time.time()
+    with _calls_lock:
+        _call_gc(now)
+        if call["status"] == "expired":
+            raise HTTPException(410, "This call stopped ringing.")
+        if call["status"] != "ringing":
+            raise HTTPException(409, "This call is no longer ringing.")
+        call["status"] = "active"
+        call["answer"] = answer
+        call["answered_at"] = now
+        call["offer"] = None  # no longer needed once answered
+    return {"ok": True, "call_id": call_id, "status": "active",
+            "answered_at": now}
+
+
+@router.post("/calls/{call_id}/decline")
+def decline_call(call_id: str,
+                 authorization: str | None = Header(default=None)):
+    user = _current_user(authorization)
+    _call_signal_guard(user["id"])
+    call = _call_for_participant(call_id, user["id"])
+    if user["id"] != call["callee_id"]:
+        raise HTTPException(
+            403, "Only the person being called can decline. "
+                 "Use end to cancel your own call.")
+    with _calls_lock:
+        _call_gc()
+        if call["status"] == "ringing":
+            _end_call_record(call, "declined", time.time())
+        status = call["status"]
+    return {"ok": True, "call_id": call_id, "status": status}
+
+
+@router.post("/calls/{call_id}/end")
+def end_call(call_id: str,
+             authorization: str | None = Header(default=None)):
+    user = _current_user(authorization)
+    _call_signal_guard(user["id"])
+    call = _call_for_participant(call_id, user["id"])
+    with _calls_lock:
+        _call_gc()
+        if call["status"] in ("ringing", "active"):
+            _end_call_record(call, "ended", time.time())
+        status = call["status"]
+    return {"ok": True, "call_id": call_id, "status": status}
+
+
+@router.post("/calls/{call_id}/ice")
+def post_ice(call_id: str, body: IceCandidateIn,
+             authorization: str | None = Header(default=None)):
+    user = _current_user(authorization)
+    _call_signal_guard(user["id"])
+    call = _call_for_participant(call_id, user["id"])
+    conn = _db()
+    try:
+        peer_id = (call["callee_id"] if user["id"] == call["caller_id"]
+                   else call["caller_id"])
+        _require_friends(conn, user["id"], peer_id)
+    finally:
+        conn.close()
+    with _calls_lock:
+        _call_gc()
+        if call["status"] not in ("ringing", "active"):
+            raise HTTPException(409, "This call has ended.")
+        mine = call["ice"].setdefault(user["id"], [])
+        if len(mine) >= 100:
+            raise HTTPException(429, "Too many network candidates.")
+        mine.append({
+            "seq": len(mine) + 1,
+            "candidate": body.candidate,
+            "sdp_mid": body.sdp_mid,
+            "sdp_mline_index": body.sdp_mline_index,
+            "username_fragment": body.username_fragment,
+        })
+        return {"ok": True, "seq": len(mine)}
 
 
 # ------------------------------------------------- rules & consent exchange
@@ -1733,8 +2141,8 @@ COMMUNITY_RULES = {
     "live_now": (
         "Friends & Chat is live now in the deployed edition — it is not "
         "coming soon. Create a free Social profile, send or accept friend "
-        "requests, and chat with unlimited messages that disappear after "
-        "24 hours."
+        "requests, chat with unlimited messages that disappear after "
+        "24 hours, and make audio-only voice calls to accepted friends."
     ),
     "summary": (
         "Friends & Chat is live now. Wersely Social is optional and free; PDF tools never need an "
@@ -1744,7 +2152,9 @@ COMMUNITY_RULES = {
         "choose carefully, it can't be changed later; everything else is "
         "asked once at setup and edited only in your profile/settings. "
         "Chat is friends-only (after a request is accepted) "
-        "with unlimited messages per day. Messages disappear after "
+        "with unlimited messages per day, and accepted friends can make "
+        "audio-only voice calls (peer-to-peer; Wersely never records or "
+        "monitors calls). Messages disappear after "
         "24 hours: each message is deleted from the live database 24 "
         "hours after it was sent, for both people (friends and accounts "
         "remain; report/moderation metadata is kept without the deleted "
@@ -1769,6 +2179,10 @@ COMMUNITY_RULES = {
         "Kind conversation with accepted friends, from any region. "
         "Messages disappear after 24 hours (deleted 24 hours after "
         "sending, for both people).",
+        "Audio-only voice calls with accepted friends (never with "
+        "strangers or blocked users). Calls are peer-to-peer and are "
+        "not recorded or monitored by Wersely; ringing stops after "
+        "45 seconds if unanswered.",
         "Text messages and GIFs chosen from the built-in Wersely GIF "
         "picker (original Wersely animated GIFs only).",
         "A short public bio and being listed in People — only if you "
@@ -1798,6 +2212,11 @@ COMMUNITY_RULES = {
         "encouraging self-harm.",
         "Spam, impersonation (including reserved or look-alike usernames), "
         "or repeatedly re-requesting after a decline.",
+        "Harassing, threatening or abusive behaviour on voice calls, "
+        "calling repeatedly after a decline, or recording a call "
+        "without the other person's consent where the law requires it. "
+        "Wersely cannot hear or moderate calls — block and report "
+        "anyone who misbehaves.",
         "Attachments of any kind in chat: no files, images, videos, "
         "documents, voice notes, user-supplied GIF/media URLs, data URLs "
         "or pasted file data. The only visual messages are GIFs picked "
@@ -1845,6 +2264,35 @@ COMMUNITY_RULES = {
         "another device. Never share anything you could not bear being "
         "kept; screenshots or copies outside Wersely cannot be recalled."
     ),
+    "voice_calls": (
+        "Voice calls are audio-only, peer-to-peer (WebRTC) and only "
+        "between accepted friends — blocked users cannot call you, and "
+        "blocking someone ends any ringing or active call with them. "
+        "Wersely only relays the connection setup (signaling) after "
+        "checking you are friends; your voice travels directly between "
+        "the two browsers, encrypted in transit, and is never recorded, "
+        "monitored, transcribed or stored by Wersely, and no call "
+        "history is kept (signaling is held in memory only and erased "
+        "when the call ends or ringing expires after 45 seconds). If "
+        "the site owner configures a TURN relay, encrypted audio may "
+        "pass through that relay on strict networks; it still cannot "
+        "listen in. Without TURN, calls on some strict NAT/firewall "
+        "networks may fail to connect. Because calls are not monitored, "
+        "Wersely cannot hear abuse on a call: you are responsible for "
+        "who you talk to and what you say, the other person could "
+        "record on their own device, and you should end the call, "
+        "block and report if anything feels wrong. Microphone access "
+        "is asked by your browser only when you start or accept a call."
+    ),
+    "message_alerts": (
+        "When you are signed in, Wersely can show an in-app popup when "
+        "a friend messages you (sender name/DP and a short preview; "
+        "tap to open that chat), with an optional gentle sound and "
+        "optional browser notifications while a Wersely tab is open. "
+        "You can hide preview text in popups/notifications in your "
+        "Friends profile settings. Alerts never show for your own "
+        "messages or for the chat you already have open."
+    ),
     "socialising_responsibility": (
         "Wersely provides safety tools — friends-only chat after a request "
         "is accepted, server-side blocking of offensive/personal-data/"
@@ -1881,8 +2329,12 @@ COMMUNITY_RULES = {
         "confusingly similar names are refused at creation.",
         "You are responsible for your own actions and decisions when "
         "socialising — who you accept, what you share, whether you "
-        "exchange handles, and any contact off Wersely — and for what you "
-        "send. Wersely provides safety tools but cannot guarantee the "
+        "exchange handles, who you voice-call and what you say on calls, "
+        "and any contact off Wersely — and for what you send. Voice "
+        "calls are audio-only, friends-only and peer-to-peer; Wersely "
+        "does not record or monitor them and keeps no call history, so "
+        "it cannot verify what was said on a call. End, block and "
+        "report if a call feels wrong. Wersely provides safety tools but cannot guarantee the "
         "identity, behaviour or safety of any user, on or off the "
         "platform, and does not verify identity. Never share phone "
         "numbers, passwords, OTPs, money or your address; block and "
@@ -1928,7 +2380,14 @@ COMMUNITY_RULES = {
         "it was sent, for both people, and expired messages are never "
         "shown again), reports and moderation categories (metadata kept "
         "for safety, without deleted or blocked message text), and "
-        "exchange consent records. PDF documents "
+        "exchange consent records. Voice-call signaling (connection "
+        "setup data, which can include network addresses) is held in "
+        "server memory only while a call rings/connects and is erased "
+        "when the call ends or ringing expires; call audio is "
+        "peer-to-peer and is never recorded, monitored or stored, and "
+        "no call history is kept. Message-alert preferences (sound, "
+        "hide-preview) and browser-notification permission live only "
+        "in your browser. PDF documents "
         "are never stored. Blocked messages are not stored. Social data is "
         "kept until you delete your account (profile → Delete my account & "
         "all data; password + explicit confirmation; permanent, with the "

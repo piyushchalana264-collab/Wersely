@@ -70,7 +70,7 @@ async def security_headers(request: Request, call_next):
     h.setdefault("X-Frame-Options", "SAMEORIGIN")
     h.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
     h.setdefault("Permissions-Policy",
-                 "camera=(), microphone=(), geolocation=(), payment=()")
+                 "camera=(), microphone=(self), geolocation=(), payment=()")
     h.setdefault("Cross-Origin-Opener-Policy", "same-origin")
     h.setdefault(
         "Content-Security-Policy",
@@ -301,7 +301,8 @@ def health():
             "libreoffice": bool(shutil.which("soffice")),
             "ocr": bool(shutil.which("ocrmypdf") and shutil.which("tesseract")),
         },
-        "social": {"enabled": True, "messages_per_day": "unlimited"},
+        "social": {"enabled": True, "messages_per_day": "unlimited",
+                   "voice_calls": True},
     }
 
 

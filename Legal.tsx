@@ -28,6 +28,8 @@ export function RulesSection() {
       <h3 className="font-semibold text-ink">✅ Allowed</h3>
       <ul className="mt-2 list-disc space-y-1.5 pl-5">
         <li>Kind chat with accepted friends, from any region — unlimited messages, text + GIFs from the built-in original Wersely GIF picker. <strong>Messages disappear after 24 hours</strong> (deleted 24 hours after sending, for both people; friends and accounts remain).</li>
+        <li><strong>Audio-only voice calls</strong> with accepted friends — peer-to-peer, ringing stops after 45 seconds, and Wersely never records or monitors calls. Blocked users cannot call you.</li>
+        <li>Message popups on any page when a friend messages you (tap to open the chat), with optional sound, optional browser notifications, and a hide-preview privacy toggle in your Friends profile.</li>
         <li>A short public bio and being listed in People, only while you choose to be open to add friends (turn it off anytime to hide and stop new requests; existing friends/chat unaffected).</li>
         <li>Sharing a social handle only through Exchange socials, when both agree.</li>
         <li>Blocking or reporting anyone, anytime, for any reason.</li>
@@ -45,6 +47,18 @@ export function RulesSection() {
         Messages disappear after 24 hours, so report harmful messages before
         they expire; report/moderation metadata (who, when, category, strikes)
         is kept for safety without retaining the deleted message text.
+      </p>
+      <h3 className="mt-5 font-semibold text-ink">📞 Voice calls</h3>
+      <p className="mt-2">
+        Calls are <strong>audio-only and peer-to-peer</strong> between accepted
+        friends; Wersely only relays the connection setup after checking
+        you’re friends, and <strong>never records, monitors or stores</strong>
+        call audio or call history. Because calls aren’t monitored, we can’t
+        hear abuse on a call — you’re responsible for who you talk to and
+        what you say, the other person could record on their own device, and
+        you should end the call, block &amp; report if anything feels wrong.
+        Some strict networks need a TURN relay to connect; without one
+        configured by the site owner, those calls may fail.
       </p>
       <h3 className="mt-5 font-semibold text-ink">🛡️ Screenshot shield (best-effort)</h3>
       <p className="mt-2">
@@ -69,6 +83,7 @@ export function RulesSection() {
         <li>Drugs, weapons, fraud/scams, hacking, fake documents, gambling
           promotion, extremist praise, or encouraging self-harm.</li>
         <li>Spam, impersonation (including reserved or look-alike usernames), or re-requesting repeatedly after a decline.</li>
+        <li>Harassing or abusive voice calls, calling repeatedly after a decline, or recording a call without consent where the law requires it.</li>
         <li>Attachments of any kind in chat — no files, images, videos, documents,
           voice notes, outside GIF/media links, or pasted file data. Only text and
           built-in picker GIFs.</li>
@@ -112,6 +127,12 @@ export function TermsSection() {
       loss/print, PrintScreen blanking, copy lock, viewer watermark): a
       browser cannot fully block screenshots, and the other person could
       photograph their screen.</li>
+    <li><strong>Voice calls</strong> are audio-only, friends-only and
+      peer-to-peer; Wersely does not record or monitor them and keeps no
+      call history, so it cannot verify what was said. You are responsible
+      for who you voice-call and what you say — end, block and report if a
+      call feels wrong. Microphone access is requested by your browser
+      only when you start or accept a call.</li>
     <li>Exchange socials records both users’ consent, timestamps and terms version.
       Either person can decline or revoke. Wersely does not verify identity.</li>
     <li>Only upload wallpapers and files you have the rights to use. Your content
@@ -149,6 +170,12 @@ export function PrivacySection() {
       after it was sent, for both people, and expired messages are never shown
       again), reports and moderation categories (metadata kept for safety,
       without deleted or blocked message text), and exchange consent records.
+      Voice-call connection setup data (which can include network addresses)
+      is held in server memory only while a call rings/connects and erased
+      when it ends or ringing expires; call audio is peer-to-peer and never
+      recorded, monitored or stored, and no call history is kept.
+      Message-alert preferences (sound, hide preview) and
+      browser-notification permission live only in your browser.
       Other social data is kept until you delete your
       account (profile → “Delete my account &amp; all data”, password +
       explicit confirmation; permanent cascade as described in the Terms),
