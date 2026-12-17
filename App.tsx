@@ -23,10 +23,6 @@ import { Avatar, CelebrationOverlay, GreetingPanel, MemeCard, VibeToggle, usePro
 import { celebrateTool, recordMerge } from './personal';
 import { BackgroundStudio, SiteBackground, openBackgroundStudio } from './BackgroundStudio';
 import { CopyrightSection, PrivacySection, RulesSection, TermsSection } from './Legal';
-import {
-  analyticsConsent, fetchPublicConfig, initAnalytics,
-  setAnalyticsConsent, trackingConfigured, type PublicConfig,
-} from './analytics';
 
 const ICONS: Record<string, React.ComponentType<{ className?: string }>> = {
   merge: Combine, split: Scissors, organize: Layers, 'remove-pages': Trash2,
@@ -2168,39 +2164,6 @@ function ToolPage({ tool }: { tool: Tool }) {
   );
 }
 
-function AnalyticsConsentBanner() {
-  const [cfg, setCfg] = useState<PublicConfig | null>(null);
-  const [choice, setChoice] = useState(() => analyticsConsent());
-  useEffect(() => { fetchPublicConfig().then(setCfg).catch(() => {}); }, []);
-  // No banner (and no tracking) until the owner configures GA4/Ads IDs.
-  if (!trackingConfigured(cfg) || choice !== null) return null;
-  const decide = (granted: boolean) => {
-    setAnalyticsConsent(granted);
-    setChoice(granted ? 'granted' : 'denied');
-  };
-  return (
-    <div role="dialog" aria-label="Analytics consent"
-      className="fixed bottom-4 left-1/2 z-[90] w-[min(94vw,520px)] -translate-x-1/2 rounded-3xl border border-ink/10 bg-white p-5 shadow-lift">
-      <p className="text-sm font-semibold">🍪 Analytics &amp; ads cookies</p>
-      <p className="mt-1 text-xs leading-relaxed text-ink/60">
-        With your permission, Wersely uses Google Analytics / Google Ads
-        measurement to understand which PDF tools people complete. Your
-        documents are never tracked or shared. Decline and everything
-        still works exactly the same.
-      </p>
-      <div className="mt-3 flex gap-2">
-        <button type="button" onClick={() => decide(true)}
-          className="min-h-[44px] flex-1 rounded-full bg-ink py-2.5 text-sm font-semibold text-paper transition hover:bg-accent active:scale-95">
-          Accept
-        </button>
-        <button type="button" onClick={() => decide(false)}
-          className="min-h-[44px] flex-1 rounded-full border border-ink/15 bg-white py-2.5 text-sm font-semibold transition hover:border-ink/40 active:scale-95">
-          Decline
-        </button>
-      </div>
-    </div>
-  );
-}
 
 export default function App() {
   const route = useHashRoute();
@@ -2217,7 +2180,13 @@ export default function App() {
   useEffect(() => {
     document.documentElement.dataset.vibe = profile.vibe;
   }, [profile.vibe]);
-  useEffect(() => { initAnalytics(); }, []);
+  useEffect(() => {
+    // /tools/<id> SEO landing URLs open that tool in the hash SPA.
+    const landing = window.location.pathname.match(/^\/tools\/([\w-]+)\/?$/);
+    if (landing && !window.location.hash) {
+      window.location.hash = `#/tool/${landing[1]}`;
+    }
+  }, []);
   const tool = route.page === 'tool' ? toolById(route.id) : undefined;
   return (
     <div className="relative flex min-h-screen min-h-[100dvh] flex-col">
@@ -2250,7 +2219,6 @@ export default function App() {
         <Footer />
       </div>
       <BackgroundStudio />
-      <AnalyticsConsentBanner />
       <CelebrationOverlay />
       {hasSocial && (
         <Suspense fallback={null}>

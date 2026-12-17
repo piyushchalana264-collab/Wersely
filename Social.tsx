@@ -9,7 +9,7 @@ import { GENDER_OPTIONS, STICKERS, loadProfile, rankFor, setGender, updateProfil
 import { detectRegion } from './festivals';
 import StickerArt, { AnimatedDpToggle } from './StickerArt';
 // Emoji data (1923 Unicode emojis) lazy-loads when a picker first
-// opens, keeping the landing bundle light for ads/SEO traffic.
+// opens, keeping the landing bundle light.
 type EmojiRow = [string, string, string, number];
 const EMOJI_CATEGORIES = [
   { id: 'recent', label: 'Recent', icon: '🕐' },

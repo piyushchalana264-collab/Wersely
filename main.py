@@ -46,12 +46,8 @@ DOWNLOAD_TTL = int(os.getenv("DOWNLOAD_TTL_SECONDS", "600"))
 RATE_LIMIT = int(os.getenv("RATE_LIMIT_PER_MINUTE", "60"))
 SUBPROCESS_TIMEOUT = int(os.getenv("SUBPROCESS_TIMEOUT_SECONDS", "90"))
 STATIC_DIR = os.getenv("STATIC_DIR", "")  # built frontend, if present
-# Google Ads / GA4 (owner-configured; empty = no tracking, no banner).
-# Never hardcode real IDs in source — set them in the host env only.
-GA4_ID = os.getenv("GA4_ID", "").strip()
 # Razorpay public key id only (secret stays in social billing env).
 RAZORPAY_KEY_ID = os.getenv("RAZORPAY_KEY_ID", "").strip()
-GOOGLE_ADS_ID = os.getenv("GOOGLE_ADS_ID", "").strip()
 SITE_URL = os.getenv("SITE_URL", "").strip().rstrip("/")
 
 _DOCS = os.getenv("ENABLE_API_DOCS", "").lower() in ("1", "true", "yes")
@@ -83,23 +79,16 @@ async def security_headers(request: Request, call_next):
                  "camera=(), microphone=(self), geolocation=(), "
                  "payment=(self)")
     h.setdefault("Cross-Origin-Opener-Policy", "same-origin")
-    _ads = bool(GA4_ID or GOOGLE_ADS_ID)
     _rzp = bool(RAZORPAY_KEY_ID)
     h.setdefault(
         "Content-Security-Policy",
         "default-src 'self'; script-src 'self'"
-        + (" https://www.googletagmanager.com" if _ads else "")
         + (" https://checkout.razorpay.com" if _rzp else "") + "; "
         "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; "
         "font-src 'self' https://fonts.gstatic.com data:; "
         "img-src 'self' data: blob:"
-        + (" https://www.google-analytics.com"
-           " https://www.googletagmanager.com" if _ads else "")
         + (" https://*.razorpay.com" if _rzp else "") + "; "
         "connect-src 'self'"
-        + (" https://www.google-analytics.com"
-           " https://region1.google-analytics.com"
-           " https://www.googletagmanager.com" if _ads else "")
         + (" https://api.razorpay.com https://checkout.razorpay.com"
            if _rzp else "") + "; "
         "worker-src 'self' blob:; "
@@ -109,7 +98,7 @@ async def security_headers(request: Request, call_next):
         "base-uri 'self'; form-action 'self'; object-src 'none'",
     )
     if request.url.path.startswith("/assets/"):
-        # Vite fingerprinted assets: cache hard for landing speed.
+        # Vite fingerprinted assets: cache hard.
         h.setdefault("Cache-Control", "public, max-age=31536000, immutable")
     if request.headers.get("x-forwarded-proto") == "https" \
             or request.url.scheme == "https":
@@ -1214,9 +1203,9 @@ async def validate(file: UploadFile = File(...), password: str = Form("")):
 
 
 
-# ------------------------------------------------- SEO / Google Ads
+# ------------------------------------------------------------- SEO
 # Per-tool landing URLs (/tools/<id>) serve the SPA with server-injected
-# title/description/OG/canonical/JSON-LD so ads + crawlers see real
+# title/description/OG/canonical/JSON-LD so crawlers see real
 # per-tool meta (the app itself is hash-routed). sitemap.xml + robots
 # .txt are generated; canonical base = SITE_URL env or request origin.
 TOOL_SEO = {
@@ -1263,12 +1252,6 @@ def _site_base(request: Request) -> str:
     host = request.headers.get("x-forwarded-host") or request.url.netloc
     return f"{proto}://{host}"
 
-
-@app.get("/api/config/public")
-def public_config():
-    """Owner-configured analytics IDs (empty until set in host env)."""
-    return {"ok": True, "ga4_id": GA4_ID,
-            "google_ads_id": GOOGLE_ADS_ID, "site_url": SITE_URL}
 
 
 @app.get("/robots.txt")
@@ -1336,7 +1319,7 @@ def _inject_meta(html: str, title: str, description: str,
 
 @app.get("/tools/{tool_id}")
 def tool_landing(tool_id: str, request: Request):
-    """Ad/SEO landing page for one tool (SPA + injected meta)."""
+    """SEO landing page for one tool (SPA + injected meta)."""
     entry = TOOL_SEO.get(tool_id)
     if entry is None:
         raise HTTPException(404, "Tool not found.")

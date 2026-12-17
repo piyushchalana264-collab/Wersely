@@ -166,8 +166,8 @@ Hashtags (rotate, don't stuff): #PDFTools #StudentLife #OfficeHacks
   stuffing, link to the exact tool page.
 - AggregateRating structured data turns on automatically once real
   reviews exist — another reason to earn, never fake, reviews.
-- Custom domain + always-on hosting before any paid spend (see
-  GOOGLE_ADS.md). Slow first load kills both SEO and ads.
+- Custom domain + always-on hosting help SEO; a slow first load
+  hurts search ranking and user trust.
 
 ## Referral (build next, market honestly)
 
@@ -189,8 +189,6 @@ Hashtags (rotate, don't stuff): #PDFTools #StudentLife #OfficeHacks
       redeploys)
 - [ ] Instagram + X + LinkedIn handles secured, same logo/tagline
 - [ ] First 10 real users asked (not incentivised) for honest reviews
-- [ ] Google Ads: PDF-tool keywords only, conversion tracking on
-      (see GOOGLE_ADS.md) — never advertise anonymous social features
 - [ ] Support email monitored; review reports checked daily
       (3 reports hide a review pending owner review)
 
@@ -210,9 +208,9 @@ Hashtags (rotate, don't stuff): #PDFTools #StudentLife #OfficeHacks
 - No fake/seeded/bought/incentivised reviews, ratings, user counts
   or testimonials — anywhere, ever.
 - No competitor logos, screenshots or copy; no copyrighted anime,
-  music, GIFs or meme templates in ads or posts.
+  music, GIFs or meme templates in posts.
 - No "100% safe / guaranteed anonymous / unhackable" claims.
-- No ads targeting minors for social/chat features.
+- Never market social/chat features to minors.
 - No personal-name branding: Wersely is the brand, full stop.
 
 ## Wera AI (coming soon — the Ultra story)

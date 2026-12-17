@@ -29,11 +29,7 @@ services:
         sync: false
       - key: TURN_CREDENTIAL
         sync: false
-      # Google Ads / GA4 (set in Render dashboard; empty = no tracking)
-      - key: GA4_ID
-        sync: false
-      - key: GOOGLE_ADS_ID
-        sync: false
+      # Canonical site origin for SEO (custom domain)
       - key: SITE_URL
         sync: false
       - key: RAZORPAY_KEY_ID

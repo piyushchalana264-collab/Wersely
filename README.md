@@ -548,8 +548,7 @@ appropriate. This reduces risk; it is not a legal guarantee of zero risk.
 - **Marketing:** see [MARKETING.md](MARKETING.md) — positioning,
   tagline options, Instagram/Reels plan, college/office outreach,
   SEO, referral ideas, launch checklist, and the do/don't list
-  (including: never fake, buy or incentivise reviews). Paid search
-  guidance lives in [GOOGLE_ADS.md](GOOGLE_ADS.md).
+  (including: never fake, buy or incentivise reviews).
 
 - **Wera AI (coming soon, not live):** a small dismissible floating popup
   on the homepage (glass pill, Wersely "W" logo mark over a 3D WebGL orb —

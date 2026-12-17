@@ -257,10 +257,13 @@ r = client.get(body["download_url"])
 check("download token is one-time", r.status_code == 404)
 
 
-# SEO / Google Ads preparation
+# SEO (basic, invisible: sitemap/robots/tool meta; no ad tracking)
 r = client.get("/api/config/public")
-check("public config has no fake ad IDs", r.status_code == 200
-      and r.json()["ga4_id"] == "" and r.json()["google_ads_id"] == "")
+check("no ad-tracking config endpoint", r.status_code == 404)
+r = client.get("/")
+check("no Google ad/analytics hosts in CSP",
+      "googletagmanager" not in r.headers.get("content-security-policy", "")
+      and "google-analytics" not in r.headers.get("content-security-policy", ""))
 r = client.get("/robots.txt")
 check("robots.txt", r.status_code == 200
       and "Sitemap:" in r.text and "Disallow: /api/" in r.text)

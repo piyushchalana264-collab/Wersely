@@ -8,7 +8,7 @@ WORKDIR /build
 COPY package.json package-lock.json* ./
 RUN npm install --no-audit --no-fund
 COPY index.html vite.config.ts tsconfig.json tailwind.config.js postcss.config.js ./
-COPY App.tsx BackgroundStudio.tsx Collection.tsx FileOrder.tsx Legal.tsx PersonalPanel.tsx Social.tsx StickerArt.tsx WebGLHero.tsx WeraBanner.tsx festivals.ts personal.ts tools.ts emojiData.ts analytics.ts main.tsx index.css ./src/
+COPY App.tsx BackgroundStudio.tsx Collection.tsx FileOrder.tsx Legal.tsx PersonalPanel.tsx Social.tsx StickerArt.tsx WebGLHero.tsx WeraBanner.tsx festivals.ts personal.ts tools.ts emojiData.ts main.tsx index.css ./src/
 COPY favicon.svg ./public/
 RUN npm run build
 
