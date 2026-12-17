@@ -35,6 +35,7 @@ export function RulesSection() {
         <li>A short public bio and being listed in People, only while you choose to be open to add friends (turn it off anytime to hide and stop new requests; existing friends/chat unaffected).</li>
         <li>Sharing a social handle only through Exchange socials, when both agree.</li>
         <li><strong>Reactions</strong> on a friend’s message (one per person; deleted with the message after 24 hours), <strong>listen together</strong> to built-in original Wersely generated tracks with an accepted friend (host controls playback; no copyrighted music or external links), <strong>streaks/coins/badges</strong>, the <strong>daily hard puzzle</strong> (1000 original generated questions), <strong>anonymous compliments</strong> (one per friend per day), an opt-in <strong>anonymous question box</strong>, the <strong>confessions wall</strong> (anonymous publicly, auto-deletes in 24 hours), and <strong>team workspaces</strong> (announcements + activity counts; documents are never stored or shared in teams).</li>
+        <li><strong>Reviews:</strong> one honest 1–5 star review per signed-in user (editable or deletable anytime), helpful votes on others’ reviews, and reporting a review. Wersely never seeds, buys or fakes reviews — an empty list means nobody has reviewed yet.</li>
         <li>Blocking or reporting anyone, anytime, for any reason.</li>
         <li>Deleting your account and all its social data permanently,
           anytime, from your profile — or resetting only this device’s
@@ -77,6 +78,18 @@ export function RulesSection() {
         their truth or anyone’s behaviour, and you are responsible for what
         you post. Never post personal details about anyone.
       </p>
+      <h3 className="mt-5 font-semibold text-ink">⭐ Reviews (real only)</h3>
+      <p className="mt-2">
+        Only signed-in users can review, one review each, and the public
+        average/count is computed from live reviews — <strong>no seeded or
+        fake reviews, ever</strong>. Review text passes the same safety filter
+        as chat, submissions are rate-limited, helpful votes are one per
+        person (never your own review), and <strong>3 reports hide a review
+        pending owner review</strong>. Your username and DP show with your
+        review; deleting your account deletes it. Reviews are other users’
+        opinions — Wersely cannot guarantee their truth, and you are
+        responsible for what you write.
+      </p>
       <h3 className="mt-5 font-semibold text-ink">🛡️ Screenshot shield (best-effort)</h3>
       <p className="mt-2">
         Chat has a screenshot shield: it blanks when the tab or window loses
@@ -100,7 +113,7 @@ export function RulesSection() {
         <li>Drugs, weapons, fraud/scams, hacking, fake documents, gambling
           promotion, extremist praise, or encouraging self-harm.</li>
         <li>Spam, impersonation (including reserved or look-alike usernames), or re-requesting repeatedly after a decline.</li>
-        <li>Abusing anonymous questions/compliments/confessions (harassment, personal details, spam, trying to identify anonymous posters) or cheating gamification with fake activity/multiple accounts.</li>
+        <li>Abusing anonymous questions/compliments/confessions (harassment, personal details, spam, trying to identify anonymous posters), cheating gamification with fake activity/multiple accounts, or <strong>fake, bought, incentivised or multiple-account reviews</strong> — reviews must be your own honest experience.</li>
         <li>Harassing or abusive voice calls, calling repeatedly after a decline, or recording a call without consent where the law requires it.</li>
         <li>Attachments of any kind in chat — no files, images, videos, documents,
           voice notes, outside GIF/media links, or pasted file data. Only text and
@@ -179,6 +192,10 @@ export function TermsSection() {
       for the period used, except where consumer law requires otherwise.
       Wersely never sees or stores card/UPI credentials; Razorpay
       processes payments.</li>
+    <li><strong>Reviews</strong> must be your own honest experience: one per
+      account, no fake/bought/incentivised or multiple-account reviews.
+      Wersely may hide or remove reviews after reports or rule breaks, and
+      never seeds or fakes reviews or ratings.</li>
     <li>Exchange socials records both users’ consent, timestamps and terms version.
       Either person can decline or revoke. Wersely does not verify identity.</li>
     <li>Only upload wallpapers and files you have the rights to use. Your content
@@ -225,7 +242,9 @@ export function PrivacySection() {
       24 hours), gamification progress (streak, coins, badges, spins,
       puzzle attempts/points; leaderboards show username/points/time),
       team memberships/roles/announcements/activity counts (teams never
-      store documents), and coming-soon interest registrations.
+      store documents), your public review (rating, text, username/DP,
+      helpful votes and reports — deleted with your account), and
+      coming-soon interest registrations.
       Listen-together session state is in server memory only; no listening
       history is kept.
       Voice-call connection setup data (which can include network addresses)

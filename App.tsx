@@ -287,7 +287,9 @@ function Footer() {
           <div>
             <Logo />
             <p className="mt-3 max-w-xs text-sm text-ink/55">
-              A calm, private workspace for the documents that matter. No account needed for tools — Friends & Chat is optional.
+              Your Documents. Perfectly Handled. A calm, private workspace
+              for the documents that matter — no account needed for tools,
+              Friends &amp; Chat is optional.
             </p>
           </div>
           <div className="grid grid-cols-2 gap-10 text-sm sm:grid-cols-3">
@@ -382,6 +384,8 @@ const FAQS = [
   ['Is Wersely Social safe?', 'Creating a free Social profile is optional (username + password, no email; add a bio and stay open to add friends only if you want). Chat is friends-only after a request is accepted, with unlimited messages, and messages disappear after 24 hours (deleted 24 hours after sending, for both people; screenshots cannot be recalled). Chat has a best-effort screenshot shield (blanks on focus loss/print, PrintScreen blanking, copy lock, viewer watermark), but a browser can’t fully block screenshots and the other person could photograph their screen. Offensive content, phone numbers (any region), emails, bank/OTP/ID details and illegal activity are blocked on the server before delivery, with strikes and mutes for repeat violations. Social handles can be exchanged only when both people consent. Automated filtering is not perfect, so block and report are always available. Wersely provides these safety tools but cannot guarantee any user’s identity, behaviour or safety, on or off Wersely — you are responsible for your own actions and decisions when socialising: who you accept, what you share, and any off-platform contact. Never share phone, password, OTP, money or address; block and report if anything feels wrong.'],
   ['What are streaks, coins, badges and the daily puzzle?', 'A fun layer on your free Social profile: daily streaks for activity, fun-only Wersely coins (no cash value, never sold) for merges/tools/check-ins, badges like Night Owl and Social Star, a server-decided daily spin wheel, and coin unlocks for cosmetic accents/frames/character tokens. The daily hard puzzle is one of 1000 original generated questions — same for everyone, timed, one attempt, coins and leaderboard points for correct answers. Guests keep a local-only fallback in their browser.'],
   ['What is listen together, anonymous questions, compliments and confessions?', 'Listen together plays built-in original Wersely generated tracks in sync with an accepted friend (host controls playback; no copyrighted music or external links). The anonymous question box is opt-in: askers are anonymous to you, but their account is stored server-side so abuse can be reported/blocked. Daily compliments are anonymous to the receiver, one per friend per day. The confessions wall is anonymous publicly, safety-filtered, and posts auto-delete after 24 hours. Message reactions disappear with their message after 24 hours.'],
+  ['Is Wera AI live on Wersely?', 'Not yet — Wera AI is coming soon (concept preview only): Ask Wera about your PDF, summary, translate, write/rewrite, resume maker, presentation maker, website builder (prompt to website), poster/image maker and study helper. Tap Notify me per capability on the Coming Soon page; Wera does not run on your documents today, documents are never used for training, and Wera is positioned for Ultra when it launches — it is not included in any plan today.'],
+  ['Are the reviews on the homepage real?', 'Yes — or there are none yet. Only signed-in users can leave one 1–5 star review each (editable or deletable anytime), the average and count come from live reviews in the database, and Wersely never seeds, buys or fakes reviews. An empty reviews section honestly means nobody has reviewed yet. Review text passes the same safety filter as chat, and 3 reports hide a review pending owner review.'],
   ['Do teams store my documents?', 'No. Team workspaces share member lists, roles, announcements and activity counts only. Documents are never stored or shared in a team — PDFs are processed temporarily and deleted, as always.'],
   ['Can I use my own wallpaper?', 'Yes — Background Studio offers the Aurora and Ink Flow themes, and lets you add your own wallpaper. Only upload wallpapers and files you have the rights to use.'],
   ['Which conversions need extra engines?', 'Word/Excel/PowerPoint to PDF uses LibreOffice on the server, and OCR uses OCRmyPDF/Tesseract. If an engine is not installed on a deployment, the tool says so clearly instead of faking a result.'],
@@ -670,7 +674,7 @@ function PlanComparisonTable({ billing }: { billing: BillingState }) {
         </table>
       </div>
       <p className="border-t border-ink/5 px-4 py-3 text-[13px] leading-relaxed text-ink/50 sm:px-5">
-        Ultra’s difference is the gold badge and golden animated DP frame; Premium and Ultra
+        Ultra’s difference today is the gold badge and golden animated DP frame, with Wera AI positioned for Ultra when it launches (coming soon — not live yet, not included in any plan today); Premium and Ultra
         currently share the same coin multiplier and group/team limits. Safety features are
         never paywalled.
       </p>
@@ -707,7 +711,7 @@ function HomePaidPlansSection() {
     {
       name: 'Ultra', emoji: '👑', price: `₹${ultra}`, period: `${days} days`,
       blurb: 'The golden treatment for Wersely regulars.',
-      features: ['Everything in Premium', 'Ultra gold verified badge', 'Golden animated DP frame', 'Same 2× coins & bigger limits'],
+      features: ['Everything in Premium', 'Ultra gold verified badge', 'Golden animated DP frame', '🤖 Wera AI first access when it launches (coming soon — not live, not included today)'],
       ...paidCta('ultra'), highlight: false, badge: status.badge,
     },
   ];
@@ -768,6 +772,340 @@ function HomePaidPlansSection() {
   );
 }
 
+function WhyDifferentSection() {
+  const cards: [string, string, string, string][] = [
+    ['🧰', 'PDF tools that really work',
+      'Merge, compress, convert, organize, secure and OCR — real processing with honest labels, drag-to-reorder merge, no forced watermark, no account needed.',
+      '#/tools'],
+    ['🤝', 'Friends, chat & voice — built in',
+      'Optional free Social profile, friends-only chat and group chat, live audio voice calls, emoji + GIF picker, reactions and listen-together. Other PDF sites stop at the download.',
+      '#/friends'],
+    ['🎴', 'Anime characters & gamification',
+      'Every 2 merges earns an original anime character for your animated DP. Streaks, coins, badges, a daily spin and a 1000-question daily hard puzzle keep it fun.',
+      '#/characters'],
+    ['⏳', '24-hour privacy by design',
+      'Documents are processed temporarily and deleted, downloads are one-time links, and chat messages disappear after 24 hours — for both people.',
+      '#/privacy'],
+    ['🛡️', 'Safety before delivery',
+      'Offensive content, phone numbers, emails and bank/OTP/ID details are blocked on the server before they reach anyone — no phone-number sharing, ever. Handles move only with mutual consent.',
+      '#/rules'],
+    ['🏢', 'Corporate-ready teams',
+      'Team workspaces with owner/admin/member roles, announcements and activity counts — documents are never stored or shared in teams. Premium raises group/team limits; safety stays free.',
+      '#/friends'],
+  ];
+  return (
+    <section id="why-different" className="border-y border-ink/5 bg-white">
+      <div className="mx-auto max-w-6xl scroll-mt-20 px-4 py-8 sm:px-5">
+        <div className="flex flex-wrap items-end justify-between gap-3">
+          <SectionHeading index="✦" title="Why Wersely is different"
+            sub="A social app and a corporate workspace in one place — serious PDF power, safe friends and voice, team tools for work. Gen Z energy, corporate calm, your choice." />
+          <a href="#/about" className="inline-flex min-h-[44px] items-center gap-1.5 text-sm font-semibold text-accent hover:underline">
+            The full story <ArrowRight className="h-4 w-4" />
+          </a>
+        </div>
+        <div className="mt-5 grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+          {cards.map(([emoji, name, blurb, href]) => (
+            <a key={name} href={href}
+              className="group rounded-2xl border border-ink/5 bg-paper p-4 shadow-card transition duration-200 hover:-translate-y-0.5 hover:border-ink/20 hover:shadow-lift focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent">
+              <p className="text-2xl" aria-hidden><span className="emoji-float inline-block">{emoji}</span></p>
+              <h3 className="mt-2 font-semibold tracking-tight">{name}</h3>
+              <p className="mt-1 text-[13px] leading-snug text-ink/55">{blurb}</p>
+            </a>
+          ))}
+        </div>
+
+        <div className="mt-6 overflow-hidden rounded-2xl border border-ink/5 bg-paper shadow-card">
+          <div className="overflow-x-auto">
+            <table className="w-full min-w-[720px] border-collapse text-left text-sm">
+              <caption className="px-4 pt-4 text-left font-display text-xl font-semibold tracking-tight sm:px-5">
+                One workspace, three jobs
+                <span className="mt-1 block font-sans text-[13px] font-normal leading-relaxed text-ink/50">
+                  Compared with generic categories only — no competitor names,
+                  and every Wersely claim below is live today unless marked.
+                </span>
+              </caption>
+              <thead>
+                <tr className="border-b border-ink/10 text-ink/55">
+                  <th scope="col" className="px-4 py-3 font-semibold sm:px-5">What you need</th>
+                  <th scope="col" className="bg-accent-soft/50 px-4 py-3 font-semibold text-ink">Wersely ❤️</th>
+                  <th scope="col" className="px-4 py-3 font-semibold">PDF-only tools</th>
+                  <th scope="col" className="px-4 py-3 font-semibold">Social-only apps</th>
+                  <th scope="col" className="px-4 py-3 font-semibold">Corporate chat tools</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-ink/5">
+                {[
+                  ['Merge, compress, convert, OCR PDFs', '✓ Built in, free core', '✓ Their whole job', '—', '—'],
+                  ['Friends, group chat & voice calls', '✓ Live, friends-only', '—', '✓ Their whole job', '✓ Work channels'],
+                  ['Team roles, announcements, activity', '✓ Owner/admin/member', '—', '—', '✓ Usually paid seats'],
+                  ['Anime characters, streaks, daily puzzle', '✓ Every 2 merges + daily', '—', 'Sometimes', '—'],
+                  ['Messages disappear after 24 hours', '✓ By design', '—', 'Optional timers', 'Rarely'],
+                  ['Phone numbers blocked before delivery', '✓ Server-side, always', '—', 'Rarely', 'Rarely'],
+                  ['Documents auto-deleted, one-time links', '✓ By architecture', 'Varies', '—', 'Files kept in channels'],
+                  ['Free without an account (tools)', '✓ No signup for PDFs', 'Often', '—', '—'],
+                  ['Premium for status + bigger limits', '₹149 · Ultra ₹399, login-first', 'Per-tool pricing', 'Cosmetics', 'Per-seat pricing'],
+                ].map(([need, wersely, pdf, social, corp]) => (
+                  <tr key={need}>
+                    <th scope="row" className="px-4 py-3 font-medium text-ink/75 sm:px-5">{need}</th>
+                    <td className="bg-accent-soft/30 px-4 py-3 font-medium text-ink/80">{wersely}</td>
+                    <td className="px-4 py-3 text-ink/55">{pdf}</td>
+                    <td className="px-4 py-3 text-ink/55">{social}</td>
+                    <td className="px-4 py-3 text-ink/55">{corp}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+          <p className="border-t border-ink/5 px-4 py-3 text-[13px] leading-relaxed text-ink/50 sm:px-5">
+            For Gen Z: characters, confessions, compliments and a daily puzzle.
+            For corporate: PDF power, team roles/announcements/activity,
+            moderation and 24-hour privacy — with no phone-number sharing.
+            Made with <span className="heart" role="img" aria-label="love">❤️</span>
+          </p>
+        </div>
+      </div>
+    </section>
+  );
+}
+
+type Review = {
+  id: number; rating: number; text: string; status: string;
+  username: string; verified: boolean; premium_tier: string | null;
+  helpful_count: number; helpful_by_me: boolean; mine: boolean;
+  created_at: number; updated_at: number; edited: boolean;
+};
+type ReviewsState = {
+  count: number; average: number | null;
+  distribution: Record<string, number>; reviews: Review[];
+  my_review: Review | null; signed_in: boolean; note: string;
+};
+
+function Stars({ value, size = 'text-base' }: { value: number; size?: string }) {
+  return (
+    <span className={size} role="img" aria-label={`${value} out of 5 stars`}>
+      {[1, 2, 3, 4, 5].map((star) => (
+        <span key={star} aria-hidden className={star <= Math.round(value) ? 'text-gold' : 'text-ink/20'}>★</span>
+      ))}
+    </span>
+  );
+}
+
+/** Real reviews only — fetched live, never seeded. Empty state is
+ *  honest: no reviews yet means exactly that. */
+function ReviewsSection() {
+  const [data, setData] = useState<ReviewsState | null>(null);
+  const [loadError, setLoadError] = useState(false);
+  const [rating, setRating] = useState(5);
+  const [text, setText] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [message, setMessage] = useState('');
+  const token = localStorage.getItem('wersely-social-token');
+
+  const load = () => {
+    fetch('/api/social/reviews?limit=6&sort=helpful', {
+      headers: token ? { Authorization: `Bearer ${token}` } : {},
+    }).then(async (r) => {
+      if (!r.ok) throw new Error('reviews unavailable');
+      return r.json();
+    }).then((d) => {
+      setData(d); setLoadError(false);
+      if (d.my_review) { setRating(d.my_review.rating); setText(d.my_review.text); }
+    }).catch(() => setLoadError(true));
+  };
+  useEffect(load, []);
+
+  const act = async (path: string, init: RequestInit, done: string) => {
+    setBusy(true); setMessage('');
+    try {
+      const r = await fetch(path, {
+        ...init,
+        headers: { 'Content-Type': 'application/json',
+                   Authorization: `Bearer ${token}` },
+      });
+      const d = await r.json().catch(() => ({}));
+      if (!r.ok) throw new Error(d.detail || 'Something went wrong.');
+      setMessage(d.message || done);
+      load();
+    } catch (e) {
+      setMessage(e instanceof Error ? e.message : 'Something went wrong.');
+    } finally { setBusy(false); }
+  };
+
+  return (
+    <section id="reviews" className="mx-auto max-w-6xl scroll-mt-20 px-4 py-6 sm:px-5">
+      <SectionHeading index="04" title="Reviews from real users"
+        sub="One honest review per signed-in user — editable anytime. Wersely never seeds, buys or fakes reviews." />
+      {loadError && (
+        <p className="mt-5 rounded-2xl border border-amber-300/60 bg-amber-50 p-4 text-sm text-amber-900" role="status">
+          Reviews could not be loaded right now — no rating is shown rather than an invented one.
+        </p>
+      )}
+      {!data && !loadError && (
+        <p className="mt-5 flex items-center gap-2 text-sm text-ink/50">
+          <Loader2 className="h-4 w-4 animate-spin" /> Loading real reviews…
+        </p>
+      )}
+      {data && (
+        <div className="mt-5 grid gap-4 lg:grid-cols-[0.85fr_1.15fr]">
+          <div className="rounded-2xl border border-ink/5 bg-white p-5 shadow-card">
+            {data.count === 0 ? (
+              <>
+                <p className="text-3xl" aria-hidden><span className="emoji-float inline-block">⭐</span></p>
+                <h3 className="mt-2 font-display text-xl font-semibold tracking-tight">No reviews yet</h3>
+                <p className="mt-1 text-sm leading-relaxed text-ink/55">
+                  Nobody has reviewed Wersely yet — and we would rather show
+                  you an honest empty space than fake five stars. Be the
+                  first real review.
+                </p>
+              </>
+            ) : (
+              <>
+                <p className="font-display text-4xl font-semibold">
+                  {data.average?.toFixed(1)}<span className="text-lg text-ink/40"> / 5</span>
+                </p>
+                <Stars value={data.average || 0} size="text-xl" />
+                <p className="mt-1 text-sm text-ink/55">
+                  From {data.count} real {data.count === 1 ? 'review' : 'reviews'}
+                </p>
+                <div className="mt-4 space-y-1.5">
+                  {[5, 4, 3, 2, 1].map((star) => {
+                    const n = data.distribution[String(star)] || 0;
+                    return (
+                      <div key={star} className="flex items-center gap-2 text-xs text-ink/55">
+                        <span className="w-6 font-semibold">{star}★</span>
+                        <span className="h-2 flex-1 overflow-hidden rounded-full bg-ink/5">
+                          <span className="block h-full rounded-full bg-gold"
+                            style={{ width: `${data.count ? (n / data.count) * 100 : 0}%` }} />
+                        </span>
+                        <span className="w-6 text-right tabular-nums">{n}</span>
+                      </div>
+                    );
+                  })}
+                </div>
+              </>
+            )}
+            <p className="mt-4 text-[13px] leading-relaxed text-ink/50">{data.note}</p>
+
+            {token ? (
+              <form className="mt-5 border-t border-ink/5 pt-4"
+                onSubmit={(e) => { e.preventDefault();
+                  act('/api/social/reviews', { method: 'POST',
+                    body: JSON.stringify({ rating, text }) },
+                    'Thanks — your review is live.'); }}>
+                <p className="text-sm font-semibold">
+                  {data.my_review ? 'Your review (edit anytime)' : 'Write your review'}
+                </p>
+                {data.my_review?.status === 'hidden' && (
+                  <p className="mt-1 text-[13px] text-amber-700">
+                    Your review is hidden pending owner review after reports;
+                    editing does not unhide it.
+                  </p>
+                )}
+                <div className="mt-2 flex gap-1" role="radiogroup" aria-label="Your rating">
+                  {[1, 2, 3, 4, 5].map((star) => (
+                    <button key={star} type="button" role="radio"
+                      aria-checked={rating === star}
+                      aria-label={`${star} star${star > 1 ? 's' : ''}`}
+                      onClick={() => setRating(star)}
+                      className={`grid min-h-[44px] min-w-[44px] place-items-center rounded-full text-2xl transition active:scale-90 ${star <= rating ? 'text-gold' : 'text-ink/20 hover:text-gold/60'}`}>
+                      ★
+                    </button>
+                  ))}
+                </div>
+                <label className="sr-only" htmlFor="review-text">Your review</label>
+                <textarea id="review-text" value={text} maxLength={1000} rows={3}
+                  onChange={(e) => setText(e.target.value)}
+                  placeholder="What did Wersely help you do? Honest words only — no links or personal details."
+                  className="mt-2 w-full rounded-xl border border-ink/10 bg-paper p-3 text-sm outline-none focus:border-accent" />
+                <div className="mt-3 flex flex-wrap gap-2">
+                  <button type="submit" disabled={busy || text.trim().length < 3}
+                    className="min-h-[44px] rounded-full bg-ink px-5 py-2.5 text-sm font-semibold text-paper transition hover:bg-accent active:scale-95 disabled:opacity-40">
+                    {data.my_review ? 'Update review' : 'Post review'}
+                  </button>
+                  {data.my_review && (
+                    <button type="button" disabled={busy}
+                      onClick={() => act('/api/social/reviews/me',
+                        { method: 'DELETE' }, 'Your review was deleted.')}
+                      className="min-h-[44px] rounded-full border border-ink/10 bg-white px-5 py-2.5 text-sm font-semibold text-ink/70 transition hover:border-red-300 hover:text-red-600 active:scale-95">
+                      Delete my review
+                    </button>
+                  )}
+                </div>
+              </form>
+            ) : (
+              <a href="#/friends"
+                className="mt-5 inline-flex min-h-[44px] items-center gap-2 rounded-full bg-ink px-5 py-2.5 text-sm font-semibold text-paper transition hover:bg-accent active:scale-95">
+                Create free login to review <ArrowRight className="h-4 w-4" />
+              </a>
+            )}
+            {message && <p className="mt-3 text-sm text-ink/65" role="status">{message}</p>}
+          </div>
+
+          <div className="grid content-start gap-3">
+            {data.reviews.length === 0 && (
+              <div className="rounded-2xl border border-dashed border-ink/15 bg-white/80 p-6 text-center">
+                <p className="text-3xl" aria-hidden><span className="emoji-wobble inline-block">💬</span></p>
+                <p className="mt-2 font-semibold">This space is waiting for real words</p>
+                <p className="mt-1 text-sm text-ink/55">
+                  Try a tool, merge a PDF, chat with a friend — then tell
+                  everyone honestly how it went.
+                </p>
+              </div>
+            )}
+            {data.reviews.map((review) => (
+              <article key={review.id}
+                className="rounded-2xl border border-ink/5 bg-white p-4 shadow-card">
+                <div className="flex flex-wrap items-center gap-2.5">
+                  <span aria-hidden className="grid h-9 w-9 place-items-center rounded-full bg-accent-soft font-display font-semibold text-accent">
+                    {review.username.slice(0, 1).toUpperCase()}
+                  </span>
+                  <p className="font-semibold tracking-tight">
+                    {review.username}
+                    {review.verified && (
+                      <span className="ml-1.5 rounded-full bg-gold/20 px-2 py-0.5 text-[10px] font-bold uppercase tracking-wide text-ink/70">
+                        {review.premium_tier === 'ultra' ? 'Ultra ✓' : 'Premium ✓'}
+                      </span>
+                    )}
+                    {review.mine && <span className="ml-1.5 text-xs font-semibold text-accent">· you</span>}
+                  </p>
+                  <span className="ml-auto"><Stars value={review.rating} /></span>
+                </div>
+                <p className="mt-2.5 text-sm leading-relaxed text-ink/70">{review.text}</p>
+                <div className="mt-3 flex flex-wrap items-center gap-2 text-xs text-ink/45">
+                  <span>
+                    {new Date(review.created_at * 1000).toLocaleDateString()}
+                    {review.edited ? ' · edited' : ''}
+                  </span>
+                  {token && !review.mine && (
+                    <>
+                      <button type="button" disabled={busy}
+                        onClick={() => act(`/api/social/reviews/${review.id}/helpful`,
+                          { method: 'POST' }, 'Thanks for the feedback.')}
+                        className={`min-h-[36px] rounded-full px-3 py-1.5 font-semibold transition active:scale-95 ${review.helpful_by_me ? 'bg-accent text-white' : 'border border-ink/10 bg-paper text-ink/65 hover:border-accent hover:text-accent'}`}>
+                        👍 Helpful{review.helpful_count ? ` · ${review.helpful_count}` : ''}
+                      </button>
+                      <button type="button" disabled={busy}
+                        onClick={() => act(`/api/social/reviews/${review.id}/report`,
+                          { method: 'POST' }, 'Thanks — reported for owner review.')}
+                        className="min-h-[36px] rounded-full px-3 py-1.5 font-semibold text-ink/50 transition hover:text-red-600 active:scale-95">
+                        Report
+                      </button>
+                    </>
+                  )}
+                  {!token && review.helpful_count > 0 && (
+                    <span>👍 {review.helpful_count} found this helpful</span>
+                  )}
+                </div>
+              </article>
+            ))}
+          </div>
+        </div>
+      )}
+    </section>
+  );
+}
+
+
 function Home() {
   const [drag, setDrag] = useState(false);
   const fileRef = useRef<HTMLInputElement>(null);
@@ -788,6 +1126,16 @@ function Home() {
 
   return (
     <main>
+      {/* Wera AI coming-soon top strip — honest: concept only, not live */}
+      <div className="bg-gradient-to-r from-violet-700 via-fuchsia-600 to-amber-500 text-white">
+        <div className="mx-auto flex max-w-6xl flex-wrap items-center justify-center gap-x-3 gap-y-1 px-4 py-2 text-center text-[13px] font-medium sm:px-5">
+          <span className="rounded-full bg-white/20 px-2.5 py-0.5 text-[10px] font-bold uppercase tracking-wider">Coming soon</span>
+          <span>🤖 <strong>Wera AI coming soon</strong> — Ask Wera · summary · translate · write · resume · presentations · websites · posters · study helper</span>
+          <a href="#/coming-soon" className="font-bold underline decoration-white/60 underline-offset-2 hover:decoration-white">
+            See preview + Notify me →
+          </a>
+        </div>
+      </div>
       {/* Hero — WebGL ink-flow shader */}
       <section className="relative overflow-hidden bg-ink text-paper">
         <div aria-hidden className="pointer-events-none absolute inset-0 bg-[radial-gradient(70%_90%_at_78%_10%,rgba(193,95,60,0.38),transparent_60%),radial-gradient(50%_60%_at_12%_90%,rgba(201,162,39,0.22),transparent_60%),linear-gradient(160deg,#211812,#14100D_65%)]" />
@@ -795,9 +1143,13 @@ function Home() {
         <div aria-hidden className="pointer-events-none absolute inset-x-0 bottom-0 h-24 bg-gradient-to-t from-ink/70 to-transparent" />
         <div className="relative z-10 mx-auto grid max-w-6xl gap-6 px-4 pb-10 pt-10 sm:px-5 sm:pt-14 lg:grid-cols-[1.05fr_0.95fr] lg:items-center">
           <div>
-            <p className="flex items-center gap-3 font-mono text-[11px] font-semibold uppercase tracking-[0.24em] text-paper/60">
+            <p className="flex flex-wrap items-center gap-3 font-mono text-[11px] font-semibold uppercase tracking-[0.24em] text-paper/60">
               <span aria-hidden className="h-px w-10 bg-gold" />
               Privacy-first · No account needed
+              <a href="#/coming-soon"
+                className="rounded-full border border-fuchsia-300/40 bg-fuchsia-500/20 px-3 py-1 font-sans text-[11px] font-bold normal-case tracking-normal text-fuchsia-100 transition hover:bg-fuchsia-500/35">
+                🤖 Ask Wera · Wera AI coming soon
+              </a>
             </p>
             <h1 className="mt-4 font-display text-4xl font-semibold leading-[1.05] tracking-tight sm:text-6xl">
               Your Documents.
@@ -890,29 +1242,16 @@ function Home() {
         </div>
       </section>
 
-      {/* Why different — short */}
-      <section className="border-y border-ink/5 bg-white">
-        <div className="mx-auto grid max-w-6xl items-center gap-5 px-4 py-8 sm:px-5 md:grid-cols-[1fr_auto]">
-          <div>
-            <h2 className="font-display text-2xl font-semibold tracking-tight sm:text-3xl">Serious PDF power, with a heartbeat</h2>
-            <p className="mt-2 max-w-2xl leading-relaxed text-ink/60">
-              Drag-to-reorder merge, living Aurora and Ink Flow WebGL themes with your own wallpapers, short daily
-              greetings, festival wishes for your region, mood check-ins, corporate memes and safe social —
-              corporate calm or Gen Z energy, your choice.
-            </p>
-          </div>
-          <a href="#/about" className="inline-flex min-h-[44px] items-center gap-2 rounded-full bg-ink px-5 py-2.5 text-sm font-semibold text-paper transition hover:bg-accent active:scale-95">
-            Why Wersely is different <ArrowRight className="h-4 w-4" />
-          </a>
-        </div>
-      </section>
+      <WhyDifferentSection />
 
       <HomePaidPlansSection />
+
+      <ReviewsSection />
 
       {/* Coming soon teaser */}
       <section className="mx-auto max-w-6xl px-4 py-6 sm:px-5">
         <div className="flex flex-wrap items-end justify-between gap-3">
-          <SectionHeading index="04" title="Coming soon" sub="An honest roadmap — no fake buttons." />
+          <SectionHeading index="05" title="Coming soon" sub="An honest roadmap — no fake buttons." />
           <a href="#/coming-soon" className="inline-flex min-h-[44px] items-center gap-1.5 text-sm font-semibold text-accent hover:underline">
             See the roadmap <ArrowRight className="h-4 w-4" />
           </a>
@@ -923,7 +1262,7 @@ function Home() {
           <span className="text-sm text-ink/60">Free Social profile, unlimited chat + group chat + voice calls (live), emoji picker, animated DP characters, reactions, listen-together, streaks/coins/puzzle, anonymous questions/compliments/confessions, teams — open it today. Video calls are coming soon.</span>
         </a>
         <div className="mt-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
-          {[['📹','Video calls'],['⭕','Stories'],['📸','PDF scanner'],['📱','Mobile apps']].map(([emoji,name]) => (
+          {[['🤖','Ask Wera (Wera AI)'],['📹','Video calls'],['⭕','Stories'],['📸','PDF scanner']].map(([emoji,name]) => (
             <a key={name} href="#/coming-soon" className="relative rounded-2xl border border-dashed border-ink/15 bg-white/80 p-4 shadow-card transition hover:border-accent/50">
               <span className="absolute right-3 top-3 rounded-full bg-accent-soft px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider text-accent">Soon</span>
               <p className="text-2xl" aria-hidden><span className="emoji-float inline-block">{emoji}</span></p>
@@ -1195,6 +1534,7 @@ function PricingPage() {
             'Golden animated DP frame',
             '2× Wersely coins on activity',
             '40 groups owned · 100 members · 10 teams',
+            '🤖 Wera AI positioned for Ultra at launch (coming soon — not live, not included today)',
           ], false)}
         </div>
 
@@ -1352,6 +1692,35 @@ function ConceptPreview({ kind }: { kind: string }) {
       </div>
     );
   }
+  if (kind.startsWith('wera-')) {
+    const label = kind === 'wera-summary' ? 'Wera summary in seconds'
+      : kind === 'wera-translate' ? 'Wera translate · Hindi ⇄ English'
+      : kind === 'wera-write' ? 'Wera write & rewrite'
+      : kind === 'wera-resume' ? 'Wera resume maker'
+      : kind === 'wera-presentation' ? 'Wera presentation maker'
+      : kind === 'wera-website' ? 'Wera website builder'
+      : kind === 'wera-poster' ? 'Wera poster & image maker'
+      : kind === 'wera-study' ? 'Wera study helper'
+      : 'Ask Wera about this PDF';
+    return (
+      <div aria-hidden className="relative h-40 overflow-hidden rounded-2xl bg-gradient-to-br from-violet-700 via-fuchsia-600 to-amber-400 p-3">
+        <div className="concept-float mx-auto w-fit rounded-full bg-white/90 px-3 py-1 text-xs font-bold text-violet-800 shadow">
+          🤖 {label}
+        </div>
+        <div className="mx-auto mt-3 max-w-[240px] space-y-1.5">
+          <p className="ml-auto w-fit rounded-2xl rounded-br-sm bg-white px-3 py-1.5 text-xs font-medium text-ink shadow">
+            Wera, help me with this…
+          </p>
+          <p className="w-fit rounded-2xl rounded-bl-sm bg-ink/80 px-3 py-1.5 text-xs text-paper shadow">
+            <span className="concept-progress inline-block">✨ Answer with page references…</span>
+          </p>
+        </div>
+        <p className="absolute bottom-2 left-0 right-0 text-center text-[11px] font-bold text-white drop-shadow">
+          Concept preview — Wera AI not live yet
+        </p>
+      </div>
+    );
+  }
   if (kind === 'stories') {
     return (
       <div aria-hidden className="relative h-40 overflow-hidden rounded-2xl bg-gradient-to-br from-amber-300 via-rose-400 to-violet-600">
@@ -1433,6 +1802,24 @@ function NotifyMeButton({ featureId }: { featureId: string }) {
 
 function ComingSoonPage() {
   const previews: Array<[string, string, string, string]> = [
+    ['wera-ask-pdf', '🤖', 'Ask Wera (your PDF)',
+      'Wera AI coming soon (concept preview only — not live yet). Chat with your document and get answers with page references. Documents are never used for training. Positioned for Ultra at launch.'],
+    ['wera-summary', '✨', 'Wera summary',
+      'Coming soon (concept preview only — not live yet). Key points, action items and deadlines from long PDFs in seconds.'],
+    ['wera-translate', '🌐', 'Wera translate',
+      'Coming soon (concept preview only — not live yet). Translate PDF text between Hindi, English and more, layout-aware.'],
+    ['wera-write', '✍️', 'Wera write & rewrite',
+      'Coming soon (concept preview only — not live yet). Draft, polish and rewrite letters, essays and posts in your tone.'],
+    ['wera-resume', '🧑‍💼', 'Wera resume maker',
+      'Coming soon (concept preview only — not live yet). Turn your experience into a clean, ATS-friendly resume PDF.'],
+    ['wera-presentation', '📊', 'Wera presentation maker',
+      'Coming soon (concept preview only — not live yet). Prompt to slides: outline, design and speaker notes.'],
+    ['wera-website', '🌍', 'Wera website builder',
+      'Coming soon (concept preview only — not live yet). Describe it in a prompt, Wera drafts your website.'],
+    ['wera-poster', '🎨', 'Wera poster & image maker',
+      'Coming soon (concept preview only — not live yet). Posters and images from a prompt, sized for print and social.'],
+    ['wera-study', '📚', 'Wera study helper',
+      'Coming soon (concept preview only — not live yet). Explain topics, make notes and practice questions from your PDFs.'],
     ['video-calls', '📹', 'Video calls',
       'Coming soon (concept preview only — not live yet). Face-to-face with accepted friends, same safety rules as live voice calls.'],
     ['stories', '⭕', 'Stories / status',
@@ -1459,7 +1846,7 @@ function ComingSoonPage() {
         <a href="#/friends" className="mt-6 flex flex-wrap items-center gap-3 rounded-2xl border border-emerald-500/30 bg-emerald-500/10 p-5 shadow-card transition hover:border-emerald-500/60">
           <span className="rounded-full bg-emerald-600 px-2.5 py-1 text-[10px] font-bold uppercase tracking-wider text-white">Live now</span>
           <span className="font-semibold tracking-tight">🤝 Friends &amp; Chat is already live</span>
-          <span className="text-sm text-ink/60">Not coming soon — chat, group chat, voice calls, emoji picker, animated DPs, reactions, listen-together, streaks/coins/puzzle, anonymous questions/compliments/confessions and team workspaces are live today. Video calls below are coming soon.</span>
+          <span className="text-sm text-ink/60">Not coming soon — chat, group chat, voice calls, emoji picker, animated DPs, reactions, listen-together, streaks/coins/puzzle, anonymous questions/compliments/confessions and team workspaces are live today. Wera AI and video calls below are coming soon — concept previews only, not live yet.</span>
         </a>
         <div className="mt-7 grid gap-4 sm:grid-cols-2">
           {previews.map(([id, emoji, name, blurb]) => (

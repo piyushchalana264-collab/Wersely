@@ -82,7 +82,7 @@ BURST_PER_MINUTE = int(os.getenv("SOCIAL_BURST_PER_MINUTE", "30"))
 SESSION_DAYS = int(os.getenv("SOCIAL_SESSION_DAYS", "30"))
 MUTE_DURATIONS = [3600, 86400, 7 * 86400]  # 1h, 24h, 7d (escalating)
 SEVERE_MUTE_SECONDS = int(os.getenv("SOCIAL_SEVERE_MUTE_DAYS", "30")) * 86400
-TERMS_VERSION = "2026-12-18.5"
+TERMS_VERSION = "2026-12-18.6"
 MESSAGE_TTL_SECONDS = 24 * 3600  # messages disappear after 24 hours
 MESSAGE_CLEANUP_SECONDS = int(
     os.getenv("SOCIAL_MESSAGE_CLEANUP_SECONDS", "3600"))
@@ -521,6 +521,36 @@ def _db() -> sqlite3.Connection:
                     earned_at REAL NOT NULL,
                     PRIMARY KEY (user_id, badge_id)
                 );
+                CREATE TABLE IF NOT EXISTS reviews (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    user_id INTEGER NOT NULL UNIQUE REFERENCES users(id),
+                    rating INTEGER NOT NULL CHECK (rating BETWEEN 1 AND 5),
+                    text TEXT NOT NULL,
+                    status TEXT NOT NULL DEFAULT 'live',
+                    created_at REAL NOT NULL,
+                    updated_at REAL NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS idx_reviews_status_created
+                    ON reviews(status, created_at DESC);
+                CREATE TABLE IF NOT EXISTS review_helpful (
+                    review_id INTEGER NOT NULL REFERENCES reviews(id),
+                    user_id INTEGER NOT NULL REFERENCES users(id),
+                    created_at REAL NOT NULL,
+                    PRIMARY KEY (review_id, user_id)
+                );
+                CREATE TABLE IF NOT EXISTS review_reports (
+                    review_id INTEGER NOT NULL REFERENCES reviews(id),
+                    reporter_id INTEGER NOT NULL REFERENCES users(id),
+                    created_at REAL NOT NULL,
+                    PRIMARY KEY (review_id, reporter_id)
+                );
+                CREATE TABLE IF NOT EXISTS review_submissions (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    user_id INTEGER NOT NULL REFERENCES users(id),
+                    created_at REAL NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS idx_review_submissions_user
+                    ON review_submissions(user_id, created_at);
                 """
             )
             # Migrations for databases created before terms/exchange support.
@@ -561,6 +591,9 @@ def _db() -> sqlite3.Connection:
             if "group_message_id" not in rcols:
                 conn.execute("ALTER TABLE reports ADD COLUMN"
                              " group_message_id INTEGER")
+            if "review_id" not in rcols:
+                conn.execute("ALTER TABLE reports ADD COLUMN"
+                             " review_id INTEGER")
             mcols = {r[1] for r in conn.execute("PRAGMA table_info(messages)")}
             if "kind" not in mcols:
                 conn.execute("ALTER TABLE messages ADD COLUMN kind"
@@ -622,6 +655,17 @@ def _current_user(authorization: str | None) -> sqlite3.Row:
     if row is None:
         raise HTTPException(401, "Your session expired. Please sign in again.")
     return row
+
+
+def _optional_user(authorization: str | None) -> sqlite3.Row | None:
+    """Signed-in user if a valid token was sent, else None (public
+    endpoints such as the reviews list never require an account)."""
+    if not authorization:
+        return None
+    try:
+        return _current_user(authorization)
+    except HTTPException:
+        return None
 
 
 def _col(row: sqlite3.Row, name: str, default=None):
@@ -1014,6 +1058,19 @@ def _delete_account(body: DeleteAccountIn,
                 " WHERE author_id = ?)", (uid, uid))
             conn.execute(
                 "DELETE FROM confessions WHERE author_id = ?", (uid,))
+            conn.execute(
+                "DELETE FROM review_helpful WHERE user_id = ?"
+                " OR review_id IN (SELECT id FROM reviews"
+                " WHERE user_id = ?)", (uid, uid))
+            conn.execute(
+                "DELETE FROM review_reports WHERE reporter_id = ?"
+                " OR review_id IN (SELECT id FROM reviews"
+                " WHERE user_id = ?)", (uid, uid))
+            conn.execute(
+                "DELETE FROM review_submissions WHERE user_id = ?",
+                (uid,))
+            conn.execute(
+                "DELETE FROM reviews WHERE user_id = ?", (uid,))
             conn.execute(
                 "DELETE FROM feature_interest WHERE identity = ?",
                 (f"user:{uid}",))
@@ -4958,8 +5015,306 @@ def delete_confession(cid: int,
         conn.close()
 
 
+
+# ------------------------------------------------------------- reviews
+# Real user reviews only: signed-in users leave ONE 1-5 star review
+# (editable, deletable), the public list/average is computed from live
+# reviews in the database, and nothing is seeded or faked — with no
+# reviews the API honestly returns count 0 / average null and the
+# homepage shows an empty state. Text passes the same moderation
+# filter as chat (no offensive content, phone/email/bank/OTP/ID
+# details, illegal activity, links or handles). Helpful votes are one
+# per user (toggle); 3 distinct reports hide a review pending owner
+# review via the reports queue (same pattern as confessions).
+REVIEW_SUBMISSIONS_PER_DAY = int(
+    os.getenv("SOCIAL_REVIEW_SUBMISSIONS_PER_DAY", "5"))
+REVIEW_HIDE_REPORTS = 3
+REVIEW_NOTE = (
+    "Real reviews from signed-in Wersely users only — one per person, "
+    "editable anytime. Wersely never seeds, buys or fakes reviews; "
+    "if this list is empty, nobody has reviewed yet.")
+
+
+def _review_view(conn, row, me_id: int | None) -> dict:
+    helpful = conn.execute(
+        "SELECT COUNT(*) c, COALESCE(SUM(user_id = ?), 0) mine"
+        " FROM review_helpful WHERE review_id = ?",
+        (me_id or -1, row["id"])).fetchone()
+    author = conn.execute(
+        "SELECT * FROM users WHERE id = ?", (row["user_id"],)).fetchone()
+    return {
+        "id": row["id"], "rating": row["rating"], "text": row["text"],
+        "status": row["status"],
+        "username": author["username"] if author else "deleted user",
+        "dp_sticker": author["dp_sticker"] if author else None,
+        "verified": bool(author and _premium_tier_of(author)),
+        "premium_tier": _premium_tier_of(author) if author else None,
+        "helpful_count": helpful["c"],
+        "helpful_by_me": bool(helpful["mine"]),
+        "mine": me_id is not None and row["user_id"] == me_id,
+        "created_at": row["created_at"],
+        "updated_at": row["updated_at"],
+        "edited": row["updated_at"] > row["created_at"] + 0.001,
+    }
+
+
+def _reviews_summary(conn) -> dict:
+    row = conn.execute(
+        "SELECT COUNT(*) c, AVG(rating) a FROM reviews"
+        " WHERE status = 'live'").fetchone()
+    distribution = {str(star): 0 for star in range(1, 6)}
+    for r in conn.execute(
+            "SELECT rating, COUNT(*) c FROM reviews"
+            " WHERE status = 'live' GROUP BY rating"):
+        distribution[str(r["rating"])] = r["c"]
+    return {
+        "count": row["c"],
+        "average": round(row["a"], 2) if row["c"] and row["a"] else None,
+        "distribution": distribution,
+    }
+
+
+def reviews_aggregate() -> dict | None:
+    """schema.org AggregateRating data — only when real live reviews
+    exist, so search engines never see an invented rating."""
+    conn = _db()
+    try:
+        summary = _reviews_summary(conn)
+    finally:
+        conn.close()
+    if not summary["count"] or summary["average"] is None:
+        return None
+    return {"ratingValue": summary["average"],
+            "reviewCount": summary["count"],
+            "bestRating": 5, "worstRating": 1}
+
+
+@router.get("/reviews")
+def list_reviews(limit: int = 20, offset: int = 0, sort: str = "helpful",
+                 authorization: str | None = Header(default=None)):
+    me = _optional_user(authorization)
+    me_id = me["id"] if me else None
+    limit = max(1, min(limit, 50))
+    offset = max(0, offset)
+    order = ("helpful_count DESC, r.created_at DESC"
+             if sort == "helpful" else "r.created_at DESC")
+    conn = _db()
+    try:
+        rows = conn.execute(
+            "SELECT r.*, COUNT(h.user_id) AS helpful_count"
+            " FROM reviews r"
+            " LEFT JOIN review_helpful h ON h.review_id = r.id"
+            " WHERE r.status = 'live' GROUP BY r.id"
+            f" ORDER BY {order} LIMIT ? OFFSET ?",
+            (limit, offset)).fetchall()
+        mine = None
+        if me_id is not None:
+            my_row = conn.execute(
+                "SELECT * FROM reviews WHERE user_id = ?",
+                (me_id,)).fetchone()
+            if my_row is not None:
+                mine = _review_view(conn, my_row, me_id)
+        return {"ok": True, **_reviews_summary(conn),
+                "reviews": [_review_view(conn, r, me_id) for r in rows],
+                "my_review": mine,
+                "signed_in": me_id is not None,
+                "note": REVIEW_NOTE}
+    finally:
+        conn.close()
+
+
+class ReviewIn(BaseModel):
+    rating: int = Field(ge=1, le=5)
+    text: str = Field(max_length=1000)
+
+
+@router.post("/reviews")
+def submit_review(body: ReviewIn,
+                  authorization: str | None = Header(default=None)):
+    user = _current_user(authorization)
+    text = " ".join(body.text.split()).strip()
+    if len(text) < 3:
+        raise HTTPException(400, "Write a few words about Wersely first.")
+    if _looks_like_attachment(text) or _BIO_LINK_RE.search(text):
+        raise HTTPException(
+            400, "Reviews are plain text — no links, handles or "
+                 "attachments, please.")
+    conn = _db()
+    try:
+        now = time.time()
+        if user["muted_until"] > now:
+            raise HTTPException(
+                403, "Posting is paused on your account after repeated "
+                     "blocked messages.")
+        category = moderate(text)
+        if category is not None:
+            conn.execute(
+                "INSERT INTO moderation_log(user_id, category, created_at)"
+                " VALUES (?,?,?)", (user["id"], category, now))
+            if category == "child_safety":
+                conn.execute(
+                    "INSERT INTO reports(reporter_id, reported_id,"
+                    " message_id, reason, created_at)"
+                    " VALUES (?,?,NULL,?,?)",
+                    (user["id"], user["id"],
+                     "AUTO-FLAG: child-safety filter blocked a review.",
+                     now))
+            conn.commit()
+            raise HTTPException(
+                403, "That review was blocked and not posted — no "
+                     "offensive content, phone numbers, emails, "
+                     "bank/OTP/ID details or illegal activity.")
+        recent = conn.execute(
+            "SELECT COUNT(*) c FROM review_submissions"
+            " WHERE user_id = ? AND created_at > ?",
+            (user["id"], now - 86400)).fetchone()["c"]
+        if recent >= REVIEW_SUBMISSIONS_PER_DAY:
+            raise HTTPException(
+                429, "Review update limit reached for today "
+                     f"({REVIEW_SUBMISSIONS_PER_DAY}/day) — your "
+                     "existing review stays as it is.")
+        existing = conn.execute(
+            "SELECT * FROM reviews WHERE user_id = ?",
+            (user["id"],)).fetchone()
+        conn.execute(
+            "INSERT INTO review_submissions(user_id, created_at)"
+            " VALUES (?,?)", (user["id"], now))
+        if existing is None:
+            cur = conn.execute(
+                "INSERT INTO reviews(user_id, rating, text, created_at,"
+                " updated_at) VALUES (?,?,?,?,?)",
+                (user["id"], body.rating, text, now, now))
+            review_id, created = cur.lastrowid, True
+        else:
+            # Editing keeps the status: a review hidden by reports
+            # stays hidden pending owner review, it cannot be edited
+            # back into public view.
+            conn.execute(
+                "UPDATE reviews SET rating = ?, text = ?,"
+                " updated_at = ? WHERE id = ?",
+                (body.rating, text, now, existing["id"]))
+            review_id, created = existing["id"], False
+        conn.commit()
+        row = conn.execute("SELECT * FROM reviews WHERE id = ?",
+                           (review_id,)).fetchone()
+        hidden = row["status"] != "live"
+        return {"ok": True, "created": created,
+                "review": _review_view(conn, row, user["id"]),
+                **_reviews_summary(conn),
+                "message": ("Your review is hidden pending owner "
+                            "review after reports; editing does not "
+                            "unhide it." if hidden else
+                            "Thanks — your real review is live. "
+                            "You can edit or delete it anytime.")}
+    finally:
+        conn.close()
+
+
+@router.delete("/reviews/me")
+def delete_my_review(authorization: str | None = Header(default=None)):
+    user = _current_user(authorization)
+    conn = _db()
+    try:
+        row = conn.execute(
+            "SELECT * FROM reviews WHERE user_id = ?",
+            (user["id"],)).fetchone()
+        if row is None:
+            raise HTTPException(404, "You have no review to delete.")
+        conn.execute("DELETE FROM review_helpful WHERE review_id = ?",
+                     (row["id"],))
+        conn.execute("DELETE FROM review_reports WHERE review_id = ?",
+                     (row["id"],))
+        conn.execute("DELETE FROM reviews WHERE id = ?", (row["id"],))
+        conn.commit()
+        return {"ok": True, **_reviews_summary(conn),
+                "message": "Your review was deleted."}
+    finally:
+        conn.close()
+
+
+def _live_review_or_404(conn, review_id: int):
+    row = conn.execute(
+        "SELECT * FROM reviews WHERE id = ? AND status = 'live'",
+        (review_id,)).fetchone()
+    if row is None:
+        raise HTTPException(404, "Review not found.")
+    return row
+
+
+@router.post("/reviews/{review_id}/helpful")
+def toggle_review_helpful(review_id: int,
+                          authorization: str | None = Header(default=None)):
+    user = _current_user(authorization)
+    conn = _db()
+    try:
+        row = _live_review_or_404(conn, review_id)
+        if row["user_id"] == user["id"]:
+            raise HTTPException(
+                400, "That's your own review — helpful votes come "
+                     "from other people.")
+        cur = conn.execute(
+            "DELETE FROM review_helpful WHERE review_id = ?"
+            " AND user_id = ?", (review_id, user["id"]))
+        if not cur.rowcount:
+            conn.execute(
+                "INSERT INTO review_helpful(review_id, user_id,"
+                " created_at) VALUES (?,?,?)",
+                (review_id, user["id"], time.time()))
+        conn.commit()
+        return {"ok": True,
+                "review": _review_view(conn, row, user["id"])}
+    finally:
+        conn.close()
+
+
+@router.post("/reviews/{review_id}/report")
+def report_review(review_id: int,
+                  authorization: str | None = Header(default=None)):
+    user = _current_user(authorization)
+    conn = _db()
+    try:
+        row = _live_review_or_404(conn, review_id)
+        if row["user_id"] == user["id"]:
+            raise HTTPException(
+                400, "That's your own review — you can edit or "
+                     "delete it instead.")
+        cur = conn.execute(
+            "INSERT OR IGNORE INTO review_reports(review_id,"
+            " reporter_id, created_at) VALUES (?,?,?)",
+            (review_id, user["id"], time.time()))
+        if cur.rowcount:
+            conn.execute(
+                "INSERT INTO reports(reporter_id, reported_id,"
+                " message_id, group_message_id, review_id, reason,"
+                " created_at) VALUES (?,?,NULL,NULL,?,?,?)",
+                (user["id"], row["user_id"], review_id,
+                 "Review reported.", time.time()))
+        count = conn.execute(
+            "SELECT COUNT(*) c FROM review_reports WHERE review_id = ?",
+            (review_id,)).fetchone()["c"]
+        hidden = count >= REVIEW_HIDE_REPORTS
+        if hidden:
+            conn.execute(
+                "UPDATE reviews SET status = 'hidden' WHERE id = ?",
+                (review_id,))
+        conn.commit()
+        return {"ok": True, "hidden": hidden,
+                "message": "Thanks — reported for owner review."}
+    finally:
+        conn.close()
+
+
 # ----------------------------------------------------- coming-soon interest
 COMING_SOON_FEATURES = {
+    "wera-ask-pdf": "Ask Wera (your PDF)",
+    "wera-summary": "Wera summary",
+    "wera-translate": "Wera translate",
+    "wera-write": "Wera write & rewrite",
+    "wera-resume": "Wera resume maker",
+    "wera-presentation": "Wera presentation maker",
+    "wera-website": "Wera website builder",
+    "wera-poster": "Wera poster & image maker",
+    "wera-study": "Wera study helper",
     "video-calls": "Video calls",
     "stories": "Stories / status",
     "pdf-scanner": "PDF scanner",
@@ -5460,7 +5815,12 @@ COMMUNITY_RULES = {
         "Friends & Chat is live now in the deployed edition — it is not "
         "coming soon. Create a free Social profile, send or accept friend "
         "requests, chat with unlimited messages that disappear after "
-        "24 hours, make audio-only voice calls (live now), group chat ""with accepted friends (live now), listen to original tracks ""together, react to messages, earn streaks/coins/badges, and ""(if you opt in) receive anonymous questions. Video calls are ""coming soon (concept preview only) — they are not live yet."
+        "24 hours, make audio-only voice calls (live now), group chat ""with accepted friends (live now), listen to original tracks ""together, react to messages, earn streaks/coins/badges, and ""(if you opt in) receive anonymous questions. Video calls are " "coming soon (concept preview only) — they are not live yet. "
+        "Wera AI (Ask Wera, summary, translate, write/rewrite, "
+        "resume, presentation maker, website builder, poster/image "
+        "maker, study helper) is also coming soon (concept preview "
+        "+ Notify me only) — Wera AI is not live yet, and documents "
+        "are never used for training."
     ),
     "summary": (
         "Friends & Chat is live now. Wersely Social is optional and free; PDF tools never need an "
@@ -5535,6 +5895,9 @@ COMMUNITY_RULES = {
         "and answering or deleting questions publicly; or asking "
         "someone whose box is open. Askers are anonymous to the "
         "profile owner.",
+        "Leaving one honest 1-5 star review of Wersely (signed-in "
+        "users only; editable or deletable anytime) and marking other "
+        "people's reviews helpful.",
         "Blocking or reporting anyone, at any time, for any reason.",
         "Deleting your account and all its social data permanently, at any "
         "time, from your profile — or resetting only this device's local "
@@ -5563,6 +5926,10 @@ COMMUNITY_RULES = {
         "identify anonymous posters.",
         "Cheating gamification (fake activity, multiple accounts to "
         "farm coins/spins) — coins, badges and unlocks may be removed.",
+        "Fake, bought, incentivised or multiple-account reviews, or "
+        "reviewing on someone else's behalf — reviews must be your own "
+        "honest experience; fake reviews are removed and accounts may "
+        "be muted or banned.",
         "Spam, impersonation (including reserved or look-alike usernames), "
         "or repeatedly re-requesting after a decline.",
         "Harassing, threatening or abusive behaviour on voice calls, "
@@ -5666,7 +6033,9 @@ COMMUNITY_RULES = {
         "Razorpay (UPI/cards/netbanking/wallets). One-time monthly "
         "purchase for 30 days — no auto-debit mandate; cancelling "
         "stops renewal and access continues to expiry. Benefits: "
-        "verified badge (gold for Ultra), premium/golden animated DP "
+        "verified badge (gold for Ultra; Wera AI is positioned for "
+        "Ultra when it launches — coming soon, not live yet, and not "
+        "included in any plan today), premium/golden animated DP "
         "frame, 2x activity coins, and bigger group/team limits "
         "(40 groups owned, 100 group members, 10 teams). Core PDF "
         "tools and Friends & Chat stay free. Refunds: "
@@ -5767,6 +6136,23 @@ COMMUNITY_RULES = {
         "who reacted. Reactions are deleted together with the "
         "message after 24 hours."
     ),
+    "reviews": (
+        "Reviews are real or they do not exist: only signed-in users "
+        "can leave one 1-5 star review each (editable or deletable "
+        "anytime), the public average and count are computed from "
+        "live reviews in the database, and Wersely never seeds, buys "
+        "or fakes reviews — an empty list honestly means nobody has "
+        "reviewed yet. Review text passes the same safety filter as "
+        "chat (no offensive content, phone numbers, emails, "
+        "bank/OTP/ID details, illegal activity, links or handles), "
+        "submissions are rate-limited, other users can mark a review "
+        "helpful (one vote each, never your own) or report it, and "
+        "3 distinct reports hide a review pending owner review. "
+        "Your username and DP show with your review; deleting your "
+        "account deletes your review and votes. Reviews are other "
+        "users' opinions — Wersely cannot guarantee their truth, "
+        "and you are responsible for what you write."
+    ),
     "socialising_responsibility": (
         "Wersely provides safety tools — friends-only chat after a request "
         "is accepted, server-side blocking of offensive/personal-data/"
@@ -5829,7 +6215,8 @@ COMMUNITY_RULES = {
         "screenshots, and the other person could photograph their screen.",
         "Account deletion is permanent and cannot be undone: your profile, "
         "bio, DP, friends and requests, blocks, chat messages (sent and "
-        "received), consent exchanges, reports involving your account and "
+        "received), consent exchanges, your review and helpful votes, "
+        "reports involving your account and "
         "moderation strikes are deleted from the live database, friends no "
         "longer see you, and your username becomes available again. "
         "Anything already seen by others (screenshots, handles already "
@@ -5864,7 +6251,9 @@ COMMUNITY_RULES = {
         "and time), compliments sent/received (sender stored "
         "server-side for abuse handling, never shown to the "
         "receiver), team memberships/roles/announcements/activity "
-        "counts (teams never store documents), confessions "
+        "counts (teams never store documents), your public review "
+        "(rating, text, username/DP, helpful votes and reports; "
+        "deleted with your account), confessions "
         "(author id stored server-side for abuse handling, never "
         "shown publicly; auto-deleted after 24 hours), and "
         "coming-soon interest registrations, "

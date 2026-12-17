@@ -91,7 +91,8 @@ People-directory discovery/exclusions, rank display toggle, region never exposed
 | Repair, Compare (text diff), Metadata view/edit, File info | ✅ Working | PyMuPDF |
 | OCR | ✅ Working **with OCRmyPDF + Tesseract** | Included in Docker image; clear 503 otherwise |
 | Wersely Social (optional free profile) | ✅ Working | No-email profile with optional bio, open-to-add-friends toggle + People directory, friend requests, chat only after accept, **unlimited messages/day**, **messages disappear after 24 hours** (deleted from the live DB 24h after sending, for both people; report/moderation metadata kept without message text), server-side safety blocks offensive/personal-data/illegal messages pre-delivery + strikes/mute, consent-based social-handle exchange, text + built-in original GIF picker only (no attachments), **live group chat** (create name+emoji, add accepted friends, owner/admin remove/roles, leave/delete, text+emoji+GIF only, same moderation/personal-data blocking, reactions, popups, unread counts, 24h auto-delete, individual report/block), **full emoji picker** (1923 bundled Unicode emojis, categories/search/recent/skin tones, big animated emoji-only messages), **animated DP characters** (rarity bob/blink/sparkle/wave/glow, settings toggle, reduced-motion respected), **audio-only WebRTC voice calls between accepted friends (live now; video calls coming soon — concept preview only)** (peer-to-peer, signaling-only server, never recorded/monitored, 45s ring expiry, blocked users cannot call), message-arrival toasts on any page (optional sound/browser notifications, hide-preview toggle), **message reactions** (one per user, expire with the 24h message), **listen together** (friends-only synced original WebAudio generated tracks, host controls, no copyrighted music/links, in-memory sessions), **gamification** (daily streak, fun-only coins, badges, server-authoritative daily spin, cosmetic coin shop; guest local fallback), **daily hard puzzle** (1000 original programmatically generated questions, deterministic daily, timed, once/day, coins + daily/all-time leaderboards), **anonymous compliments** (one per friend/day, bank + filtered custom, sender hidden but stored server-side), **anonymous question box** (opt-in, asker hidden from owner but stored server-side, moderation, public answers, report/block-asker), **confessions wall** (anonymous publicly, author stored server-side, 24h auto-delete, reactions, report/hide-at-3, delete own), **team workspaces** (create/invite by username/accept, owner/admin/member roles, member list + activity counts, filtered announcements, leave/remove/delete; **no shared document storage**), block/report, permanent self-service account deletion (password + confirmation, full cascade, username reusable) + reset-this-device. SQLite storage |
-| Subscriptions, payments | 🚧 Architecture only | Freemium pricing UI present; **no fake checkout**. Payment gateway integration is a later phase |
+| Reviews (homepage) | ✅ Working | Signed-in users leave **one** 1–5 star review (editable/deletable, moderation-filtered, rate-limited); public list + average/count/distribution from live DB rows; helpful votes (toggle, never own), report → 3 reports hide pending owner review; **no seeded/fake reviews** (honest empty state, average `null` at count 0); schema.org `AggregateRating` on the homepage only when real reviews exist |
+| Subscriptions, payments | ✅ Razorpay-ready | Premium ₹149 / Ultra ₹399 per 30 days, login-first, one-time purchase (no auto-debit); checkout honestly shows coming-soon/test-mode until owner adds Razorpay keys — **no fake checkout** (see Premium section) |
 | Visual page-thumbnail organizer / PDF.js preview | 🚧 Later phase | Organize currently uses page-order input with file reordering in the upload list |
 
 ## Privacy & security
@@ -453,7 +454,8 @@ Made with ❤️
   integrate sticker unlocks/rank-ups into the same popup.
 - **Multi-page structure (same tab, hash routing):** `#/` compact homepage
   (Aurora hero, short greeting, drop zone, popular tools, What Wersely
-  offers, why-different, coming-soon teaser, FAQ), `#/tools` searchable
+  offers, **Why Wersely is different**, paid plans, **real user reviews**,
+  coming-soon teaser, FAQ), `#/tools` searchable
   categorized directory with category filters, `#/tool/<id>` a page per
   tool, `#/characters`, `#/friends`, `#/pricing`, `#/about` (what Wersely
   actually offers + differentiators, honest claims), `#/coming-soon`,
@@ -516,3 +518,43 @@ appropriate. This reduces risk; it is not a legal guarantee of zero risk.
 - Refund/cancel policy is on Pricing + Terms. Owner must add a real
   support contact for payment issues before taking live payments, and
   confirm GST/invoice obligations for digital services in India.
+
+
+## Reviews, differentiation & marketing
+
+- **Brand:** Wersely — *Your Documents. Perfectly Handled.* Logo,
+  tagline and the footer **Made with ❤️** are identical on every page;
+  no personal-name branding anywhere.
+- **Why Wersely is different** (homepage + `#/about`): PDF tools that
+  really work **plus** friends/group chat/live voice calls, original
+  anime characters + gamification (streaks/coins/daily puzzle),
+  24-hour privacy (temporary documents, one-time downloads,
+  disappearing messages), safety blocking before delivery, and honest
+  Free/Premium/Ultra pricing.
+- **Reviews API:** `GET /api/social/reviews` (public list, average,
+  count, distribution, `my_review` when signed in),
+  `POST /api/social/reviews` (signed-in, one per user, upsert/edit,
+  moderation filter, `SOCIAL_REVIEW_SUBMISSIONS_PER_DAY` rate limit,
+  default 5), `DELETE /api/social/reviews/me`,
+  `POST /api/social/reviews/{id}/helpful` (toggle),
+  `POST /api/social/reviews/{id}/report` (3 distinct reports hide the
+  review pending owner review; reports land in the `reports` queue
+  with `review_id`). Editing a hidden review does not unhide it.
+  Account deletion deletes the review, votes and reports.
+- **No fake reviews, ever:** nothing is seeded; with zero reviews the
+  API returns `count: 0, average: null`, the homepage shows an honest
+  empty state, and schema.org `AggregateRating` is emitted on `/`
+  only when at least one real live review exists.
+- **Marketing:** see [MARKETING.md](MARKETING.md) — positioning,
+  tagline options, Instagram/Reels plan, college/office outreach,
+  SEO, referral ideas, launch checklist, and the do/don't list
+  (including: never fake, buy or incentivise reviews). Paid search
+  guidance lives in [GOOGLE_ADS.md](GOOGLE_ADS.md).
+
+- **Wera AI (coming soon, not live):** homepage top strip + hero badge and
+  Coming Soon concept previews for Wera AI: Ask Wera / summary / translate / write-rewrite /
+  resume / presentation maker / website builder / poster-image maker /
+  study helper, with Notify-me interest (`wera-ask-pdf`, `wera-summary`, `wera-translate`,
+  `wera-write`, `wera-resume`, `wera-presentation`, `wera-website`,
+  `wera-poster`, `wera-study`). Wera AI is not live and does not run on documents today; documents are never
+  used for training.

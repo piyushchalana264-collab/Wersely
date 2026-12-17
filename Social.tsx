@@ -3490,7 +3490,7 @@ export default function SocialPage() {
               <span className="text-sm font-semibold">Username</span>
               <input value={username} onChange={(e) => setUsername(e.target.value)} required
                 readOnly={mode === 'register' && Boolean(lockedUsername)}
-                autoComplete="username" placeholder="e.g. piyush"
+                autoComplete="username" placeholder="e.g. alex"
                 className={`mt-1.5 w-full rounded-xl border border-ink/10 px-3.5 py-2.5 text-sm outline-none focus:border-accent ${mode === 'register' && lockedUsername ? 'bg-paper font-semibold text-ink/70' : ''}`} />
               {mode === 'register' && (
                 <span className="mt-1 block text-xs font-medium text-ink/55">

@@ -165,9 +165,9 @@ doc.close()
 r = post("/api/tools/metadata", [("file", F("a.pdf", PDF_A))], {"action": "view"})
 check("metadata view", r.status_code == 200 and "metadata" in r.json())
 _, out = download(post("/api/tools/metadata", [("file", F("a.pdf", PDF_A))],
-                       {"action": "edit", "title": "My Title", "author": "Piyush"}))
+                       {"action": "edit", "title": "My Title", "author": "Alex"}))
 doc = fitz.open(stream=out, filetype="pdf")
-check("metadata edit", doc.metadata["title"] == "My Title" and doc.metadata["author"] == "Piyush")
+check("metadata edit", doc.metadata["title"] == "My Title" and doc.metadata["author"] == "Alex")
 doc.close()
 r = post("/api/tools/info", [("file", F("a.pdf", PDF_A))])
 check("info", r.json()["pages"] == 3 and r.json()["size"] == len(PDF_A))
@@ -277,6 +277,22 @@ check("unknown tool landing 404", r.status_code == 404)
 r = client.get("/")
 check("home landing", r.status_code == 200)
 
+
+
+# AggregateRating schema: only from real reviews, never invented
+from app import main as _main  # noqa: E402
+_html = "<html><head><title>Wersely</title></head><body></body></html>"
+_out = _main._inject_meta(_html, "Wersely", "desc", "https://x.example/",
+                          aggregate=None)
+check("schema: no AggregateRating without real reviews",
+      "aggregateRating" not in _out and "WebApplication" in _out)
+_out = _main._inject_meta(
+    _html, "Wersely", "desc", "https://x.example/",
+    aggregate={"ratingValue": 4.5, "reviewCount": 2,
+               "bestRating": 5, "worstRating": 1})
+check("schema: AggregateRating from real reviews",
+      '"aggregateRating"' in _out and '"ratingValue": 4.5' in _out
+      and '"reviewCount": 2' in _out and '"name": "Wersely"' in _out)
 
 print(f"\n{len(PASS)} passed, {len(FAIL)} failed, skipped: {SKIP or 'none'}")
 if FAIL:

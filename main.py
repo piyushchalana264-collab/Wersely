@@ -36,6 +36,7 @@ from fastapi.staticfiles import StaticFiles
 from PIL import Image
 from pypdf import PdfReader
 
+from .social import reviews_aggregate
 from .social import router as social_router
 
 APP_NAME = "Wersely"
@@ -1295,23 +1296,29 @@ def sitemap_xml(request: Request):
 
 
 def _inject_meta(html: str, title: str, description: str,
-                 canonical: str) -> str:
+                 canonical: str, aggregate: dict | None = None) -> str:
     import html as _html
     import json as _json
     t = _html.escape(title, quote=True)
     d = _html.escape(description, quote=True)
     c = _html.escape(canonical, quote=True)
-    ld = _json.dumps({
+    ld_data = {
         "@context": "https://schema.org",
         "@type": "WebApplication",
-        "name": title.split(" · ")[0],
+        "name": "Wersely" if aggregate else title.split(" · ")[0],
         "description": description,
         "url": canonical,
         "applicationCategory": "UtilitiesApplication",
         "operatingSystem": "Any",
         "offers": {"@type": "Offer", "price": "0",
                    "priceCurrency": "INR"},
-    })
+    }
+    if aggregate:
+        # Only real, live user reviews — never an invented rating.
+        ld_data["slogan"] = "Your Documents. Perfectly Handled."
+        ld_data["aggregateRating"] = {
+            "@type": "AggregateRating", **aggregate}
+    ld = _json.dumps(ld_data)
     meta = (
         f'<meta name="description" content="{d}" />'
         f'<meta property="og:title" content="{t}" />'
@@ -1365,7 +1372,8 @@ def home_landing(request: Request):
             "Wersely — Your Documents. Perfectly Handled.",
             "Merge, compress, convert, organize and secure PDFs in one "
             "calm, private workspace. Free PDF tools, no account needed.",
-            f"{_site_base(request)}/"))
+            f"{_site_base(request)}/",
+            aggregate=reviews_aggregate()))
     return JSONResponse({"ok": True, "app": APP_NAME,
                          "health": "/api/health"})
 

@@ -1479,7 +1479,7 @@ check("rules explain new features honestly",
       and "no cash" in rules["gamification"]
       and "original" in rules["listen_together"]
       and "24 hours" in rules["reactions"])
-check("terms version bumped", rules["terms_version"] == "2026-12-18.5")
+check("terms version bumped", rules["terms_version"] == "2026-12-18.6")
 
 
 
@@ -1780,6 +1780,180 @@ check("billing: rules premium/refund copy",
       and "free Wersely login is required" in rules["premium"]
       and "Checkout is not live until Razorpay keys" in rules["premium"]
       and "cannot be bought as a" in rules["premium"])
+
+
+# ------------------------------------------------------------- reviews
+# Fresh users so counts are exact; nothing is seeded.
+rev_a, RA = register("reviewer_ana")
+rev_b, RB = register("reviewer_ben")
+rev_c, RC = register("reviewer_cia")
+rev_d, RD = register("reviewer_dev")
+r = client.get("/api/social/reviews")
+# Other suites above never reviewed, so the list starts honestly empty.
+check("reviews: honest empty state, no fake rating",
+      r.status_code == 200 and r.json()["count"] == 0
+      and r.json()["average"] is None and r.json()["reviews"] == []
+      and "never seeds" in r.json()["note"])
+check("reviews: aggregate None when empty",
+      social.reviews_aggregate() is None)
+r = client.post("/api/social/reviews",
+                json={"rating": 5, "text": "Great tools!"})
+check("reviews: guest cannot review", r.status_code == 401)
+r = client.post("/api/social/reviews", headers=RA,
+                json={"rating": 6, "text": "Too many stars"})
+check("reviews: rating capped at 5", r.status_code == 422)
+r = client.post("/api/social/reviews", headers=RA,
+                json={"rating": 5, "text": "fuck this site"})
+check("reviews: offensive text blocked by moderation",
+      r.status_code == 403)
+r = client.post("/api/social/reviews", headers=RA,
+                json={"rating": 5, "text": "Call me on 98765 43210"})
+check("reviews: phone number blocked", r.status_code == 403)
+r = client.post("/api/social/reviews", headers=RA,
+                json={"rating": 5, "text": "See https://example.com now"})
+check("reviews: links blocked", r.status_code == 400)
+r = client.get("/api/social/reviews")
+check("reviews: blocked reviews never stored",
+      r.json()["count"] == 0)
+r = client.post("/api/social/reviews", headers=RA,
+                json={"rating": 5,
+                      "text": "Merged my assignment in order, earned a "
+                              "character. Lovely workspace!"})
+check("reviews: first real review posted",
+      r.status_code == 200 and r.json()["created"] is True
+      and r.json()["count"] == 1 and r.json()["average"] == 5.0)
+ana_review_id = r.json()["review"]["id"]
+r = client.post("/api/social/reviews", headers=RB,
+                json={"rating": 4,
+                      "text": "Compress is fast and chat disappears "
+                              "after a day. One star off for sleepy "
+                              "free hosting."})
+check("reviews: second review, average computed",
+      r.status_code == 200 and r.json()["count"] == 2
+      and r.json()["average"] == 4.5
+      and r.json()["distribution"]["5"] == 1
+      and r.json()["distribution"]["4"] == 1)
+ben_review_id = r.json()["review"]["id"]
+# one per user: editing updates, never duplicates
+r = client.post("/api/social/reviews", headers=RA,
+                json={"rating": 4,
+                      "text": "Updated: still great, hosting woke up."})
+check("reviews: edit updates the one review",
+      r.status_code == 200 and r.json()["created"] is False
+      and r.json()["count"] == 2 and r.json()["average"] == 4.0
+      and r.json()["review"]["edited"] is True)
+r = client.get("/api/social/reviews", headers=RA)
+check("reviews: public list + my_review",
+      len(r.json()["reviews"]) == 2
+      and r.json()["my_review"]["id"] == ana_review_id
+      and r.json()["signed_in"] is True)
+check("reviews: aggregate from real reviews only",
+      social.reviews_aggregate() == {"ratingValue": 4.0,
+                                     "reviewCount": 2,
+                                     "bestRating": 5, "worstRating": 1})
+# helpful votes: toggle, never own, guest cannot
+r = client.post(f"/api/social/reviews/{ana_review_id}/helpful",
+                headers=RA)
+check("reviews: cannot mark own review helpful",
+      r.status_code == 400)
+r = client.post(f"/api/social/reviews/{ana_review_id}/helpful")
+check("reviews: guest cannot vote helpful", r.status_code == 401)
+r = client.post(f"/api/social/reviews/{ana_review_id}/helpful",
+                headers=RB)
+check("reviews: helpful vote counted",
+      r.status_code == 200
+      and r.json()["review"]["helpful_count"] == 1
+      and r.json()["review"]["helpful_by_me"] is True)
+r = client.post(f"/api/social/reviews/{ana_review_id}/helpful",
+                headers=RB)
+check("reviews: helpful vote toggles off",
+      r.json()["review"]["helpful_count"] == 0)
+client.post(f"/api/social/reviews/{ana_review_id}/helpful", headers=RB)
+client.post(f"/api/social/reviews/{ana_review_id}/helpful", headers=RC)
+r = client.get("/api/social/reviews?sort=helpful")
+check("reviews: helpful sort puts voted review first",
+      r.json()["reviews"][0]["id"] == ana_review_id
+      and r.json()["reviews"][0]["helpful_count"] == 2)
+# report: own refused, dedupe, 3 distinct hide pending owner review
+r = client.post(f"/api/social/reviews/{ben_review_id}/report",
+                headers=RB)
+check("reviews: cannot report own review", r.status_code == 400)
+for headers in (RA, RC, RA):
+    r = client.post(f"/api/social/reviews/{ben_review_id}/report",
+                    headers=headers)
+check("reviews: duplicate report does not double-count",
+      r.status_code == 200 and r.json()["hidden"] is False)
+r = client.post(f"/api/social/reviews/{ben_review_id}/report",
+                headers=RD)
+check("reviews: 3 distinct reports hide review",
+      r.status_code == 200 and r.json()["hidden"] is True)
+r = client.get("/api/social/reviews")
+check("reviews: hidden review leaves list + average",
+      r.json()["count"] == 1 and r.json()["average"] == 4.0
+      and all(x["id"] != ben_review_id for x in r.json()["reviews"]))
+r = client.get("/api/social/reviews", headers=RB)
+check("reviews: author sees own hidden status",
+      r.json()["my_review"]["status"] == "hidden")
+r = client.post("/api/social/reviews", headers=RB,
+                json={"rating": 5, "text": "Trying to edit back in."})
+check("reviews: editing does not unhide",
+      r.status_code == 200
+      and r.json()["review"]["status"] == "hidden"
+      and r.json()["count"] == 1)
+r = client.post(f"/api/social/reviews/{ben_review_id}/helpful",
+                headers=RA)
+check("reviews: hidden review not votable", r.status_code == 404)
+# rate limit on submissions/edits
+social.REVIEW_SUBMISSIONS_PER_DAY = 1
+rev_e, RE = register("reviewer_eva")
+r = client.post("/api/social/reviews", headers=RE,
+                json={"rating": 3, "text": "Decent tools, room to grow."})
+check("reviews: rate-limit first submission ok", r.status_code == 200)
+r = client.post("/api/social/reviews", headers=RE,
+                json={"rating": 3, "text": "Editing again too soon."})
+check("reviews: submission rate limit", r.status_code == 429)
+social.REVIEW_SUBMISSIONS_PER_DAY = 5
+# delete own review
+r = client.delete("/api/social/reviews/me", headers=RE)
+check("reviews: delete own review",
+      r.status_code == 200 and r.json()["count"] == 1)
+r = client.delete("/api/social/reviews/me", headers=RE)
+check("reviews: delete with no review 404", r.status_code == 404)
+# rules copy
+rules = client.get("/api/social/rules").json()
+r = client.post("/api/social/coming-soon/interest",
+                json={"feature_id": "wera-ask-pdf",
+                      "device_id": "test-device-ai-1"})
+check("Wera AI coming soon interest registers (not live)",
+      r.status_code == 200 and r.json()["interest"] >= 1)
+r = client.get("/api/social/coming-soon/interest")
+check("Wera AI capabilities listed as coming soon",
+      {f["id"] for f in r.json()["features"]} >=
+      {"wera-ask-pdf", "wera-summary", "wera-translate",
+      "wera-write", "wera-resume", "wera-presentation",
+      "wera-website", "wera-poster", "wera-study"})
+check("rules: Wera AI coming soon, not live",
+      "Wera AI is not live yet" in client.get("/api/social/rules").json()["live_now"]
+      and "never used for" in
+      client.get("/api/social/rules").json()["live_now"])
+check("reviews: rules honest no-fake copy",
+      "never seeds, buys" in rules["reviews"]
+      and "3 distinct reports hide" in rules["reviews"]
+      and any("Fake, bought" in x for x in rules["not_allowed"]))
+# account deletion cascades review + votes
+rev_f, RF = register("reviewer_fay")
+client.post("/api/social/reviews", headers=RF,
+            json={"rating": 5, "text": "Short and sweet, five stars."})
+r = client.get("/api/social/reviews")
+check("reviews: pre-delete count", r.json()["count"] == 2)
+r = client.post("/api/social/me/delete-account", headers=RF,
+                json={"password": "password123", "confirm": True})
+check("reviews: account deletion succeeds", r.status_code == 200)
+r = client.get("/api/social/reviews")
+check("reviews: deletion removes review from list + average",
+      r.json()["count"] == 1
+      and all(x["username"] != "reviewer_fay"
+              for x in r.json()["reviews"]))
 
 print(f"\n{len(PASS)} passed, {len(FAIL)} failed")
 if FAIL:
