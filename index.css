@@ -13,6 +13,8 @@
   --accent-soft-rgb: 241 233 255;
 }
 
+/* [hidden] must always win over display utilities (grid/flex/etc.) */
+[hidden] { display: none !important; }
 html {
   scroll-behavior: smooth;
   -webkit-text-size-adjust: 100%;

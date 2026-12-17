@@ -3911,8 +3911,11 @@ export default function SocialPage() {
 
             </div>
 
-            <div hidden={section !== 'play'}
-              className="grid items-start gap-4 md:grid-cols-2">
+            {/* Play is conditionally rendered, NOT hidden: a `grid`
+                class overrides the UA [hidden] display:none, which
+                leaked streaks/puzzle/confessions under Chats. */}
+            {section === 'play' && (
+            <div className="grid items-start gap-4 md:grid-cols-2">
               <GamePanel me={me} />
               <PuzzlePanel />
               <ComplimentsPanel friends={friends} />
@@ -3920,6 +3923,7 @@ export default function SocialPage() {
                 onAsk={(u) => { setAskUser(u); setAskText(''); setAskMsg(''); setPublicQA([]); }} />
               <ConfessionsPanel />
             </div>
+            )}
 
             <div hidden={section !== 'more'} className="space-y-4">
               <section aria-label="Reviews"

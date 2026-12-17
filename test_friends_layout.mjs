@@ -11,6 +11,7 @@ import { fileURLToPath } from 'node:url';
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 const social = readFileSync(join(root, 'frontend/src/Social.tsx'), 'utf8');
 const app = readFileSync(join(root, 'frontend/src/App.tsx'), 'utf8');
+const css = readFileSync(join(root, 'frontend/src/index.css'), 'utf8');
 let pass = 0, fail = 0;
 const check = (n, c) => { console.log(`${c ? 'PASS' : 'FAIL'}  ${n}`); c ? pass++ : fail++; };
 
@@ -24,9 +25,12 @@ check('sticky scrollable tab bar, aria tabs',
   && social.includes('sticky top-16'));
 check('friend-request badge on Chats tab',
   social.includes('incoming.length > 0') && social.includes('friend requests'));
-check('panels hidden not unmounted (state preserved)',
+check('Play conditionally rendered, absent from Chats DOM (grid/hidden bug)',
+  social.includes("{section === 'play' && (")
+  && !social.includes("hidden={section !== 'play'}")
+  && css.includes('[hidden] { display: none !important; }'));
+check('other panels hidden, no stray tabs',
   !social.includes("section !== 'groups'")
-  && social.includes("hidden={section !== 'play'}")
   && !social.includes("section !== 'people'")
   && !social.includes("section !== 'friends'")
   && social.includes("hidden={section !== 'more'}"));
@@ -81,8 +85,8 @@ check('accept busy guard (poll does not tear down while answering)',
 
 // Play features ONLY under Play tab
 const playBlock = social.slice(
-  social.indexOf("hidden={section !== 'play'}"),
-  social.indexOf("hidden={section !== 'more'}", social.indexOf("hidden={section !== 'play'}")));
+  social.indexOf("{section === 'play' && ("),
+  social.indexOf("hidden={section !== 'more'}", social.indexOf("{section === 'play' && (")));
 check('play tab holds game/puzzle/compliments/questions/confessions',
   ['<GamePanel me={me} />', '<PuzzlePanel />', '<ComplimentsPanel',
    '<QuestionsPanel', '<ConfessionsPanel']
