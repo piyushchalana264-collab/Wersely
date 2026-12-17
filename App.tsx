@@ -348,6 +348,9 @@ const FAQS = [
   ['How accurate is PDF to Word?', 'It is an honest text-based extraction: words and page breaks are preserved, but exact layout and styling are not. We label it that way instead of pretending otherwise.'],
   ['Are Friends & Chat live?', 'Yes — Friends & Chat is live now in this deployed edition, not coming soon. Create a free Social profile, send or accept friend requests, chat with unlimited messages that disappear after 24 hours, and make audio-only voice calls to accepted friends (peer-to-peer, never recorded by Wersely). Message popups can alert you on any page, with optional sound, browser notifications, and a hide-preview privacy toggle.'],
   ['Is Wersely Social safe?', 'Creating a free Social profile is optional (username + password, no email; add a bio and stay open to add friends only if you want). Chat is friends-only after a request is accepted, with unlimited messages, and messages disappear after 24 hours (deleted 24 hours after sending, for both people; screenshots cannot be recalled). Chat has a best-effort screenshot shield (blanks on focus loss/print, PrintScreen blanking, copy lock, viewer watermark), but a browser can’t fully block screenshots and the other person could photograph their screen. Offensive content, phone numbers (any region), emails, bank/OTP/ID details and illegal activity are blocked on the server before delivery, with strikes and mutes for repeat violations. Social handles can be exchanged only when both people consent. Automated filtering is not perfect, so block and report are always available. Wersely provides these safety tools but cannot guarantee any user’s identity, behaviour or safety, on or off Wersely — you are responsible for your own actions and decisions when socialising: who you accept, what you share, and any off-platform contact. Never share phone, password, OTP, money or address; block and report if anything feels wrong.'],
+  ['What are streaks, coins, badges and the daily puzzle?', 'A fun layer on your free Social profile: daily streaks for activity, fun-only Wersely coins (no cash value, never sold) for merges/tools/check-ins, badges like Night Owl and Social Star, a server-decided daily spin wheel, and coin unlocks for cosmetic accents/frames/character tokens. The daily hard puzzle is one of 1000 original generated questions — same for everyone, timed, one attempt, coins and leaderboard points for correct answers. Guests keep a local-only fallback in their browser.'],
+  ['What is listen together, anonymous questions, compliments and confessions?', 'Listen together plays built-in original Wersely generated tracks in sync with an accepted friend (host controls playback; no copyrighted music or external links). The anonymous question box is opt-in: askers are anonymous to you, but their account is stored server-side so abuse can be reported/blocked. Daily compliments are anonymous to the receiver, one per friend per day. The confessions wall is anonymous publicly, safety-filtered, and posts auto-delete after 24 hours. Message reactions disappear with their message after 24 hours.'],
+  ['Do teams store my documents?', 'No. Team workspaces share member lists, roles, announcements and activity counts only. Documents are never stored or shared in a team — PDFs are processed temporarily and deleted, as always.'],
   ['Can I use my own wallpaper?', 'Yes — Background Studio offers the Aurora and Ink Flow themes, and lets you add your own wallpaper. Only upload wallpapers and files you have the rights to use.'],
   ['Which conversions need extra engines?', 'Word/Excel/PowerPoint to PDF uses LibreOffice on the server, and OCR uses OCRmyPDF/Tesseract. If an engine is not installed on a deployment, the tool says so clearly instead of faking a result.'],
 ];
@@ -549,10 +552,10 @@ function Home() {
         <a href="#/friends" className="mt-5 flex flex-wrap items-center gap-3 rounded-2xl border border-emerald-500/30 bg-emerald-500/10 p-4 shadow-card transition hover:border-emerald-500/60">
           <span className="rounded-full bg-emerald-600 px-2.5 py-1 text-[10px] font-bold uppercase tracking-wider text-white">Live now</span>
           <span className="font-semibold tracking-tight">🤝 Friends &amp; Chat</span>
-          <span className="text-sm text-ink/60">Free Social profile, unlimited friends-only chat + voice calls, 24-hour disappearing messages — open it today.</span>
+          <span className="text-sm text-ink/60">Free Social profile, unlimited chat + voice calls, reactions, listen-together, streaks/coins/puzzle, anonymous questions/compliments/confessions, teams — open it today.</span>
         </a>
         <div className="mt-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
-          {[['📱','Mobile apps'],['👥','Team workspaces'],['☁️','Cloud import'],['✍️','E-signatures']].map(([emoji,name]) => (
+          {[['📹','Video calls'],['⭕','Stories'],['👥','Group chat'],['📸','PDF scanner']].map(([emoji,name]) => (
             <a key={name} href="#/coming-soon" className="relative rounded-2xl border border-dashed border-ink/15 bg-white/80 p-4 shadow-card transition hover:border-accent/50">
               <span className="absolute right-3 top-3 rounded-full bg-accent-soft px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider text-accent">Soon</span>
               <p className="text-2xl" aria-hidden><span className="emoji-float inline-block">{emoji}</span></p>
@@ -770,36 +773,180 @@ function AboutPage() {
   );
 }
 
+function ConceptPreview({ kind }: { kind: string }) {
+  // Original CSS animated mockup loops — concept previews only, no
+  // external or copyrighted video, and the features are not live yet.
+  if (kind === 'video-calls') {
+    return (
+      <div aria-hidden className="relative h-40 overflow-hidden rounded-2xl bg-gradient-to-br from-violet-500 via-fuchsia-500 to-amber-400">
+        <div className="concept-float absolute left-1/2 top-5 -translate-x-1/2 text-center">
+          <span className="concept-ring grid h-16 w-16 place-items-center rounded-full bg-white/90 text-3xl">😊</span>
+          <p className="mt-1 text-xs font-bold text-white drop-shadow">Friend · HD</p>
+        </div>
+        <span className="absolute bottom-3 right-3 grid h-12 w-12 place-items-center rounded-xl bg-white/85 text-xl shadow">🙂</span>
+        <span className="absolute bottom-3 left-3 flex gap-1.5">
+          <span className="grid h-9 w-9 place-items-center rounded-full bg-white/90">🎤</span>
+          <span className="grid h-9 w-9 place-items-center rounded-full bg-red-500 text-white">📞</span>
+          <span className="grid h-9 w-9 place-items-center rounded-full bg-white/90">📷</span>
+        </span>
+      </div>
+    );
+  }
+  if (kind === 'stories') {
+    return (
+      <div aria-hidden className="relative h-40 overflow-hidden rounded-2xl bg-gradient-to-br from-amber-300 via-rose-400 to-violet-600">
+        <div className="absolute left-3 right-3 top-3 h-1.5 overflow-hidden rounded-full bg-white/35">
+          <div className="concept-progress h-full rounded-full bg-white" />
+        </div>
+        <span className="absolute left-3 top-6 grid h-10 w-10 place-items-center rounded-full bg-white/90 ring-2 ring-amber-300">🎴</span>
+        <span className="concept-float absolute bottom-8 left-1/2 -translate-x-1/2 text-5xl">🏔️</span>
+        <p className="absolute bottom-3 left-0 right-0 text-center text-xs font-bold text-white drop-shadow">
+          Mountain day ✨ · disappears in 24h
+        </p>
+      </div>
+    );
+  }
+  if (kind === 'group-chat') {
+    return (
+      <div aria-hidden className="relative h-40 overflow-hidden rounded-2xl bg-paper p-3">
+        <p className="text-xs font-bold">👥 Weekend Crew · 6 friends</p>
+        <div className="concept-pop mt-2 w-3/4 rounded-2xl rounded-bl-md bg-white px-3 py-2 text-xs shadow-card">
+          🎴 Aisha: merged the trip PDFs!
+        </div>
+        <div className="concept-pop ml-auto mt-2 w-3/4 rounded-2xl rounded-br-md bg-ink px-3 py-2 text-xs text-paper shadow-card" style={{ animationDelay: '1.2s' }}>
+          You: legend 🔥❤️😂
+        </div>
+        <p className="concept-typing mt-2 text-xs text-ink/45">
+          Rohan is typing<span>.</span><span>.</span><span>.</span>
+        </p>
+      </div>
+    );
+  }
+  return (
+    <div aria-hidden className="relative h-40 overflow-hidden rounded-2xl bg-gradient-to-br from-emerald-100 to-teal-200">
+      <div className="absolute left-1/2 top-4 h-32 w-24 -translate-x-1/2 rotate-[-3deg] rounded-md bg-white p-2 shadow-lift">
+        <div className="h-2 w-3/4 rounded bg-ink/20" />
+        <div className="mt-1.5 h-1.5 rounded bg-ink/10" />
+        <div className="mt-1 h-1.5 rounded bg-ink/10" />
+        <div className="mt-1 h-1.5 w-2/3 rounded bg-ink/10" />
+        <p className="mt-2 text-center text-lg">📄</p>
+      </div>
+      <div className="concept-scanline absolute left-4 right-4 h-1 rounded bg-emerald-500 shadow-[0_0_12px_rgba(16,185,129,.9)]" />
+      <p className="absolute bottom-2 left-0 right-0 text-center text-xs font-bold text-emerald-900">
+        Scan → auto-crop → PDF
+      </p>
+    </div>
+  );
+}
+
+function NotifyMeButton({ featureId }: { featureId: string }) {
+  const [count, setCount] = useState<number | null>(null);
+  const [done, setDone] = useState(
+    () => localStorage.getItem(`wersely-notify-${featureId}`) === '1');
+  useEffect(() => {
+    fetch('/api/social/coming-soon/interest')
+      .then((r) => r.json())
+      .then((d) => {
+        const f = (d.features || []).find(
+          (x: { id: string }) => x.id === featureId);
+        if (f) setCount(f.interest);
+      })
+      .catch(() => {});
+  }, [featureId]);
+  const notify = async () => {
+    let deviceId = localStorage.getItem('wersely-device-id');
+    if (!deviceId) {
+      deviceId = `dev-${Math.random().toString(36).slice(2)}-${Date.now()}`;
+      localStorage.setItem('wersely-device-id', deviceId);
+    }
+    const token = localStorage.getItem('wersely-social-token');
+    try {
+      const res = await fetch('/api/social/coming-soon/interest', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json',
+          ...(token ? { Authorization: `Bearer ${token}` } : {}) },
+        body: JSON.stringify({ feature_id: featureId,
+          device_id: deviceId }),
+      });
+      const d = await res.json().catch(() => ({}));
+      if (res.ok) {
+        setCount(d.interest);
+        setDone(true);
+        localStorage.setItem(`wersely-notify-${featureId}`, '1');
+      }
+    } catch { /* interest is best-effort */ }
+  };
+  return (
+    <button type="button" onClick={notify} disabled={done}
+      className="mt-3 inline-flex min-h-[44px] items-center gap-1.5 rounded-full bg-ink px-4 py-2 text-xs font-semibold text-paper transition hover:bg-accent active:scale-95 disabled:opacity-70">
+      {done ? '✓ You’re on the list' : '🔔 Notify me'}
+      {count !== null && count > 0 && (
+        <span className="rounded-full bg-white/20 px-2 py-0.5">{count} interested</span>
+      )}
+    </button>
+  );
+}
+
 function ComingSoonPage() {
+  const previews: Array<[string, string, string, string]> = [
+    ['video-calls', '📹', 'Video calls',
+      'Face-to-face with accepted friends, same safety rules as voice calls.'],
+    ['stories', '⭕', 'Stories / status',
+      'DP ring, status and moments that disappear in 24 hours.'],
+    ['group-chat', '👥', 'Group chat',
+      'Friend groups with reactions — still 24-hour disappearing.'],
+    ['pdf-scanner', '📸', 'PDF scanner',
+      'Phone camera to clean PDF with auto-crop and straightening.'],
+  ];
+  const more: Array<[string, string, string, string]> = [
+    ['mobile-apps', '📱', 'Mobile apps', 'Wersely for iOS and Android, same tools, same stickers.'],
+    ['cloud-import', '☁️', 'Cloud import', 'Pull files straight from Drive, Dropbox and OneDrive.'],
+    ['e-signatures', '✍️', 'E-signatures', 'Send a PDF, get it signed, keep the audit trail.'],
+    ['sticker-trading', '🎴', 'Sticker trading', 'Swap duplicate mascots with your Wersely friends.'],
+    ['merge-leagues', '🏆', 'Merge leagues', 'Friendly weekly ranks with friends from any region.'],
+    ['more-languages', '🌐', 'More languages', 'Hindi, Spanish and more — greetings included.'],
+    ['private-vault', '🔒', 'Private vault', 'End-to-end encrypted document storage, opt-in only.'],
+  ];
   return (
     <main className="page-in">
       <div className="mx-auto max-w-6xl px-4 pt-6 sm:px-5">
         <Breadcrumbs trail={[['Home', '#/'], ['Coming soon']]} />
       </div>
-      {/* Coming soon */}
       <section id="coming-soon" className="mx-auto max-w-6xl scroll-mt-20 px-4 pb-10 sm:px-5">
-        <SectionHeading index="04" title="Coming soon" sub="What we are building next — honest roadmap, no fake buttons." />
+        <SectionHeading index="04" title="Coming soon" sub="Animated concept previews of what we are building next — honest roadmap, no fake buttons." />
         <a href="#/friends" className="mt-6 flex flex-wrap items-center gap-3 rounded-2xl border border-emerald-500/30 bg-emerald-500/10 p-5 shadow-card transition hover:border-emerald-500/60">
           <span className="rounded-full bg-emerald-600 px-2.5 py-1 text-[10px] font-bold uppercase tracking-wider text-white">Live now</span>
           <span className="font-semibold tracking-tight">🤝 Friends &amp; Chat is already live</span>
-          <span className="text-sm text-ink/60">Not coming soon — create a free Social profile and chat today: unlimited messages, disappearing after 24 hours, friends-only voice calls, GIFs only, safety blocking.</span>
+          <span className="text-sm text-ink/60">Not coming soon — chat, voice calls, reactions, listen-together, streaks/coins/puzzle, anonymous questions/compliments/confessions and team workspaces are live today.</span>
         </a>
-        <div className="mt-7 grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
-          {[
-            ['📱', 'Mobile apps', 'Wersely for iOS and Android, same tools, same stickers.'],
-            ['👥', 'Team workspaces', 'Shared folders and roles for offices and classrooms.'],
-            ['☁️', 'Cloud import', 'Pull files straight from Drive, Dropbox and OneDrive.'],
-            ['✍️', 'E-signatures', 'Send a PDF, get it signed, keep the audit trail.'],
-            ['🎴', 'Sticker trading', 'Swap duplicate mascots with your Wersely friends.'],
-            ['🏆', 'Merge leagues', 'Friendly weekly ranks with friends from any region.'],
-            ['🌐', 'More languages', 'Hindi, Spanish and more — greetings included.'],
-            ['🔒', 'Private vault', 'End-to-end encrypted document storage, opt-in only.'],
-          ].map(([emoji, name, blurb]) => (
-            <div key={name} className="relative overflow-hidden rounded-2xl border border-dashed border-ink/15 bg-white/80 p-5 shadow-card">
+        <div className="mt-7 grid gap-4 sm:grid-cols-2">
+          {previews.map(([id, emoji, name, blurb]) => (
+            <article key={id} className="overflow-hidden rounded-3xl border border-dashed border-ink/15 bg-white/80 p-4 shadow-card">
+              <ConceptPreview kind={id} />
+              <div className="mt-3 flex items-start justify-between gap-3">
+                <div>
+                  <h3 className="font-semibold tracking-tight">{emoji} {name}</h3>
+                  <p className="mt-1 text-[13px] leading-snug text-ink/55">{blurb}</p>
+                </div>
+                <span className="shrink-0 rounded-full bg-accent-soft px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider text-accent">
+                  Concept preview
+                </span>
+              </div>
+              <p className="mt-1 text-[11px] text-ink/40">
+                Animated mockup made by Wersely — not real footage, feature not live yet.
+              </p>
+              <NotifyMeButton featureId={id} />
+            </article>
+          ))}
+        </div>
+        <div className="mt-4 grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+          {more.map(([id, emoji, name, blurb]) => (
+            <div key={id} className="relative overflow-hidden rounded-2xl border border-dashed border-ink/15 bg-white/80 p-5 shadow-card">
               <span className="absolute right-4 top-4 rounded-full bg-accent-soft px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider text-accent">Soon</span>
               <p className="text-2xl" aria-hidden><span className="emoji-float inline-block">{emoji}</span></p>
               <h3 className="mt-3 font-semibold tracking-tight">{name}</h3>
               <p className="mt-1 text-[13px] leading-snug text-ink/55">{blurb}</p>
+              <NotifyMeButton featureId={id} />
             </div>
           ))}
         </div>
@@ -807,11 +954,9 @@ function ComingSoonPage() {
           Also live now: the <button type="button" onClick={openBackgroundStudio} className="font-semibold text-accent hover:underline">Background Studio</button> themes (Aurora &amp; Ink Flow, plus your own wallpaper).
         </p>
       </section>
-
     </main>
   );
 }
-
 function LegalPage({ kind }: { kind: 'terms' | 'privacy' | 'rules' }) {
   const meta = {
     terms: ['Terms & Conditions', 'Plain-language terms for Wersely tools and Wersely Social.'],
@@ -898,6 +1043,38 @@ function ToolPage({ tool }: { tool: Tool }) {
       const data = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(data.detail || `Processing failed (${res.status}).`);
       setResult(data);
+      // Gamification: merges/tools earn streak + coins (server-stored
+      // when signed in; labelled guest fallback on this device).
+      try {
+        const token = localStorage.getItem('wersely-social-token');
+        if (token) {
+          void fetch('/api/social/game/activity', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json',
+              Authorization: `Bearer ${token}` },
+            body: JSON.stringify({
+              kind: tool.id === 'merge' ? 'merge' : 'tool',
+              tz_offset_minutes: -new Date().getTimezoneOffset(),
+              local_hour: new Date().getHours(),
+            }),
+          }).then(() => window.dispatchEvent(
+            new CustomEvent('wersely-game'))).catch(() => {});
+        } else {
+          const key = 'wersely-guest-game';
+          const g = { coins: 0, streak: 0, lastDay: '', lastSpin: '',
+            merges: 0, ...JSON.parse(localStorage.getItem(key) || '{}') };
+          const today = new Date().toDateString();
+          if (g.lastDay !== today) {
+            const yesterday = new Date(Date.now() - 86400000).toDateString();
+            g.streak = g.lastDay === yesterday ? g.streak + 1 : 1;
+            g.lastDay = today;
+          }
+          g.coins += tool.id === 'merge' ? 10 : 5;
+          if (tool.id === 'merge') g.merges += 1;
+          localStorage.setItem(key, JSON.stringify(g));
+          window.dispatchEvent(new CustomEvent('wersely-game'));
+        }
+      } catch { /* gamification is optional */ }
       if (!data.download_url) celebrateTool(tool.name);
       try {
         const recent = JSON.parse(localStorage.getItem('wersely-recent') || '[]');

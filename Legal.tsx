@@ -32,6 +32,7 @@ export function RulesSection() {
         <li>Message popups on any page when a friend messages you (tap to open the chat), with optional sound, optional browser notifications, and a hide-preview privacy toggle in your Friends profile.</li>
         <li>A short public bio and being listed in People, only while you choose to be open to add friends (turn it off anytime to hide and stop new requests; existing friends/chat unaffected).</li>
         <li>Sharing a social handle only through Exchange socials, when both agree.</li>
+        <li><strong>Reactions</strong> on a friend’s message (one per person; deleted with the message after 24 hours), <strong>listen together</strong> to built-in original Wersely generated tracks with an accepted friend (host controls playback; no copyrighted music or external links), <strong>streaks/coins/badges</strong>, the <strong>daily hard puzzle</strong> (1000 original generated questions), <strong>anonymous compliments</strong> (one per friend per day), an opt-in <strong>anonymous question box</strong>, the <strong>confessions wall</strong> (anonymous publicly, auto-deletes in 24 hours), and <strong>team workspaces</strong> (announcements + activity counts; documents are never stored or shared in teams).</li>
         <li>Blocking or reporting anyone, anytime, for any reason.</li>
         <li>Deleting your account and all its social data permanently,
           anytime, from your profile — or resetting only this device’s
@@ -60,6 +61,20 @@ export function RulesSection() {
         Some strict networks need a TURN relay to connect; without one
         configured by the site owner, those calls may fail.
       </p>
+      <h3 className="mt-5 font-semibold text-ink">🎮 Gamification, puzzle &amp; anonymous features</h3>
+      <p className="mt-2">
+        Coins are <strong>fun-only</strong> (no cash value, never sold or
+        transferred); the daily spin is decided on the server once a day, and
+        cheating may remove coins/badges/unlocks. Anonymous questions,
+        compliments and confessions hide your identity from other users, but
+        your account id is <strong>stored server-side</strong> so abuse can be
+        reported, blocked, reviewed and acted on. All of them pass the same
+        safety filter as chat and are rate-limited; confessions auto-delete
+        after 24 hours and 3 reports hide a post pending review. Disclaimer:
+        anonymous posts are other users’ words — Wersely cannot guarantee
+        their truth or anyone’s behaviour, and you are responsible for what
+        you post. Never post personal details about anyone.
+      </p>
       <h3 className="mt-5 font-semibold text-ink">🛡️ Screenshot shield (best-effort)</h3>
       <p className="mt-2">
         Chat has a screenshot shield: it blanks when the tab or window loses
@@ -83,6 +98,7 @@ export function RulesSection() {
         <li>Drugs, weapons, fraud/scams, hacking, fake documents, gambling
           promotion, extremist praise, or encouraging self-harm.</li>
         <li>Spam, impersonation (including reserved or look-alike usernames), or re-requesting repeatedly after a decline.</li>
+        <li>Abusing anonymous questions/compliments/confessions (harassment, personal details, spam, trying to identify anonymous posters) or cheating gamification with fake activity/multiple accounts.</li>
         <li>Harassing or abusive voice calls, calling repeatedly after a decline, or recording a call without consent where the law requires it.</li>
         <li>Attachments of any kind in chat — no files, images, videos, documents,
           voice notes, outside GIF/media links, or pasted file data. Only text and
@@ -133,6 +149,13 @@ export function TermsSection() {
       for who you voice-call and what you say — end, block and report if a
       call feels wrong. Microphone access is requested by your browser
       only when you start or accept a call.</li>
+    <li><strong>Coins, badges, streaks, spins and puzzle points</strong> are a
+      fun layer with no cash or real-world value; they cannot be bought, sold
+      or transferred and may be adjusted if abused. Anonymous features hide
+      your identity from other users but store your account server-side for
+      abuse handling; you are responsible for what you ask, compliment,
+      confess or announce. Teams share announcements/activity counts only —
+      never document storage.</li>
     <li>Exchange socials records both users’ consent, timestamps and terms version.
       Either person can decline or revoke. Wersely does not verify identity.</li>
     <li>Only upload wallpapers and files you have the rights to use. Your content
@@ -141,7 +164,9 @@ export function TermsSection() {
       removed, without notice where safety requires it.</li>
     <li>Account deletion is <strong>permanent and cannot be undone</strong>:
       profile, bio, DP, friends/requests, blocks, chat messages (sent and
-      received), consent exchanges, reports involving your account and
+      received), consent exchanges, reactions, anonymous questions/compliments/
+      confessions, coins/badges/streaks/puzzle progress, team memberships,
+      reports involving your account and
       moderation strikes are deleted from the live database, friends no
       longer see you, and your username becomes available again. Anything
       others already saw (screenshots, handles already exchanged) can’t be
@@ -169,7 +194,17 @@ export function PrivacySection() {
       hours</strong> — each message is deleted from the live database 24 hours
       after it was sent, for both people, and expired messages are never shown
       again), reports and moderation categories (metadata kept for safety,
-      without deleted or blocked message text), and exchange consent records.
+      without deleted or blocked message text), exchange consent records,
+      message reactions (deleted with their message after 24 hours),
+      anonymous questions/answers, compliments and confessions (author/
+      sender/asker account stored server-side for abuse handling, never
+      shown to receivers/owners/public; confessions auto-delete after
+      24 hours), gamification progress (streak, coins, badges, spins,
+      puzzle attempts/points; leaderboards show username/points/time),
+      team memberships/roles/announcements/activity counts (teams never
+      store documents), and coming-soon interest registrations.
+      Listen-together session state is in server memory only; no listening
+      history is kept.
       Voice-call connection setup data (which can include network addresses)
       is held in server memory only while a call rings/connects and erased
       when it ends or ringing expires; call audio is peer-to-peer and never

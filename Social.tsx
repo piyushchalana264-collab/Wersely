@@ -59,6 +59,7 @@ interface SocialUser {
   dp_sticker: string | null;
   bio?: string | null;
   open_to_friends?: boolean;
+  anon_questions_open?: boolean;
   show_rank?: boolean;
   rank_label?: string | null;
   gender?: string | null;
@@ -90,6 +91,7 @@ interface Message {
   gif?: { id: string; title: string; category: string; url: string } | null;
   created_at: number;
   expires_at?: number;
+  reactions?: Reaction[];
 }
 
 const MESSAGE_TTL_SECONDS = 24 * 3600;
@@ -250,6 +252,11 @@ function formatCallTime(ms: number) {
 
 export function SocialAlerts() {
   const [toasts, setToasts] = useState<MessageToast[]>([]);
+  const [complimentToasts, setComplimentToasts] = useState<
+    Array<{ id: number; text: string }>>([]);
+  const [listenInvites, setListenInvites] = useState<Array<{
+    id: string; host: SocialUser }>>([]);
+  const complimentSeenRef = useRef<Set<number> | null>(null);
   const [call, setCall] = useState<CallState | null>(null);
   const [callNotice, setCallNotice] = useState('');
   const [now, setNow] = useState(Date.now());
@@ -369,6 +376,39 @@ export function SocialAlerts() {
     };
     poll();
     const id = window.setInterval(poll, 5000);
+    return () => { alive = false; window.clearInterval(id); };
+  }, []);
+
+  // ---- compliment + listen-invite popups ----
+  useEffect(() => {
+    let alive = true;
+    const poll = async () => {
+      if (!localStorage.getItem(TOKEN_KEY)) return;
+      try {
+        const inc = await api<{ unseen: Array<{ id: number; text: string }> }>(
+          '/api/social/compliments/incoming');
+        if (!alive) return;
+        if (complimentSeenRef.current === null) {
+          complimentSeenRef.current = new Set(inc.unseen.map((c) => c.id));
+          if (inc.unseen.length) {
+            setComplimentToasts(inc.unseen.slice(0, 3));
+          }
+        } else {
+          const fresh = inc.unseen.filter(
+            (c) => !complimentSeenRef.current?.has(c.id));
+          fresh.forEach((c) => complimentSeenRef.current?.add(c.id));
+          if (fresh.length) {
+            setComplimentToasts((prev) => [...prev, ...fresh].slice(-3));
+            if (prefsRef.current.sound) playChime();
+          }
+        }
+        const inv = await api<{ invites: Array<{ id: string;
+          host: SocialUser }> }>('/api/social/listen/incoming');
+        if (alive) setListenInvites(inv.invites.slice(0, 2));
+      } catch { /* quiet */ }
+    };
+    poll();
+    const id = window.setInterval(poll, 6000);
     return () => { alive = false; window.clearInterval(id); };
   }, []);
 
@@ -661,6 +701,54 @@ export function SocialAlerts() {
             </button>
           </div>
         ))}
+        {complimentToasts.map((c) => (
+          <div key={`comp-${c.id}`} role="status"
+            className="celebration-pop pointer-events-auto flex items-start gap-3 rounded-2xl border border-pink-200 bg-pink-50 p-3 shadow-lift">
+            <span className="text-2xl" aria-hidden>💌</span>
+            <span className="min-w-0 flex-1">
+              <span className="block text-sm font-semibold">Anonymous compliment</span>
+              <span className="block text-sm text-ink/65">{c.text}</span>
+            </span>
+            <button type="button" aria-label="Dismiss compliment"
+              onClick={() => {
+                setComplimentToasts((prev) => prev.filter((x) => x.id !== c.id));
+                void api('/api/social/compliments/seen',
+                  { method: 'POST' }).catch(() => {});
+              }}
+              className="grid min-h-[36px] min-w-[36px] place-items-center rounded-full text-ink/40 hover:text-ink">
+              <X className="h-4 w-4" />
+            </button>
+          </div>
+        ))}
+        {listenInvites.map((inv) => (
+          <div key={`listen-${inv.id}`} role="status"
+            className="celebration-pop pointer-events-auto flex items-start gap-3 rounded-2xl border border-ink/10 bg-white p-3 shadow-lift">
+            <span className="text-2xl" aria-hidden>🎧</span>
+            <span className="min-w-0 flex-1">
+              <span className="block truncate text-sm font-semibold">
+                {inv.host.username} wants to listen together
+              </span>
+              <span className="mt-1 flex gap-1.5">
+                <button type="button" className={btnDark}
+                  onClick={() => {
+                    sessionStorage.setItem('wersely-listen-session', inv.id);
+                    setListenInvites((prev) => prev.filter((x) => x.id !== inv.id));
+                    openChatFromAlert(inv.host);
+                  }}>
+                  Open chat to join
+                </button>
+                <button type="button" className={btnLight}
+                  onClick={() => {
+                    void api(`/api/social/listen/${inv.id}/decline`,
+                      { method: 'POST' }).catch(() => {});
+                    setListenInvites((prev) => prev.filter((x) => x.id !== inv.id));
+                  }}>
+                  Decline
+                </button>
+              </span>
+            </span>
+          </div>
+        ))}
         {callNotice && !call && (
           <p role="status" className="pointer-events-auto rounded-2xl border border-ink/10 bg-ink px-4 py-3 text-sm font-medium text-paper shadow-lift">
             {callNotice}
@@ -725,6 +813,1243 @@ export function SocialAlerts() {
   );
 }
 
+
+// ------------------------------------------------- gamification & more
+// Daily streak/coins/badges/spin (server-stored per account; guests get
+// a labelled local-only fallback), daily hard puzzle, anonymous
+// compliments + question box, confessions wall, team workspace,
+// listen-together (original WebAudio tracks) and message reactions.
+const tzOffset = () => -new Date().getTimezoneOffset();
+const REACTION_EMOJIS = ['❤️', '😂', '😮', '😢', '👍', '🔥', '🎉', '🙏'];
+
+interface Reaction { emoji: string; count: number; mine: boolean;
+  users?: Array<{ id: number; username: string }> }
+
+function ReactionBar({ reactions, onReact, onRemove, light }: {
+  reactions?: Reaction[];
+  onReact: (emoji: string) => void;
+  onRemove: () => void;
+  light?: boolean;
+}) {
+  const [open, setOpen] = useState(false);
+  return (
+    <div className="mt-1.5 flex flex-wrap items-center gap-1">
+      {(reactions || []).map((r) => (
+        <button key={r.emoji} type="button"
+          title={r.users?.map((u) => u.username).join(', ') || ''}
+          aria-label={`${r.emoji} ${r.count}${r.mine ? ' (you reacted — tap to remove)' : ''}`}
+          onClick={() => (r.mine ? onRemove() : onReact(r.emoji))}
+          className={`rounded-full px-2 py-0.5 text-xs font-semibold transition active:scale-90 ${
+            r.mine ? 'bg-accent text-white'
+              : light ? 'bg-white/20 text-paper' : 'bg-paper text-ink/70'}`}>
+          {r.emoji} {r.count}
+        </button>
+      ))}
+      <button type="button" aria-label="Add reaction" aria-expanded={open}
+        onClick={() => setOpen((v) => !v)}
+        className={`rounded-full px-2 py-0.5 text-xs font-bold transition active:scale-90 ${
+          light ? 'bg-white/15 text-paper/80' : 'bg-paper text-ink/50'}`}>
+        😊+
+      </button>
+      {open && REACTION_EMOJIS.map((e) => (
+        <button key={e} type="button" aria-label={`React ${e}`}
+          onClick={() => { onReact(e); setOpen(false); }}
+          className="rounded-full bg-white px-1.5 py-0.5 text-base shadow-card transition hover:scale-125 active:scale-90">
+          {e}
+        </button>
+      ))}
+    </div>
+  );
+}
+
+interface GameState {
+  coins: number; streak_days: number; total_merges: number;
+  total_tools: number; spins: number; spin_available: boolean;
+  unlocked_items: string[];
+  badges: Array<{ id: string; emoji: string; name: string; hint: string;
+    earned: boolean }>;
+  shop: Array<{ id: string; name: string; emoji: string; price: number }>;
+  note?: string;
+}
+
+const GUEST_GAME_KEY = 'wersely-guest-game';
+interface GuestGame { coins: number; streak: number; lastDay: string;
+  lastSpin: string; merges: number }
+function loadGuestGame(): GuestGame {
+  try {
+    return { coins: 0, streak: 0, lastDay: '', lastSpin: '', merges: 0,
+      ...JSON.parse(localStorage.getItem(GUEST_GAME_KEY) || '{}') };
+  } catch {
+    return { coins: 0, streak: 0, lastDay: '', lastSpin: '', merges: 0 };
+  }
+}
+
+function GamePanel({ me }: { me: SocialUser | null }) {
+  const [game, setGame] = useState<GameState | null>(null);
+  const [guest, setGuest] = useState<GuestGame>(() => loadGuestGame());
+  const [msg, setMsg] = useState('');
+  const [spinning, setSpinning] = useState(false);
+  const [rotation, setRotation] = useState(0);
+
+  const load = useCallback(async () => {
+    if (!me) return;
+    try {
+      const data = await api<{ game: GameState }>(
+        `/api/social/game/me?tz_offset_minutes=${tzOffset()}`);
+      setGame(data.game);
+    } catch { /* quiet */ }
+  }, [me]);
+  useEffect(() => { void load(); }, [load]);
+  useEffect(() => {
+    const onGame = () => { void load(); setGuest(loadGuestGame()); };
+    window.addEventListener('wersely-game', onGame);
+    return () => window.removeEventListener('wersely-game', onGame);
+  }, [load]);
+
+  const spin = async () => {
+    setSpinning(true); setMsg('');
+    setRotation((r) => r + 1440 + Math.floor(Math.random() * 360));
+    try {
+      if (me) {
+        const data = await api<{ prize: { label: string };
+          game: GameState; new_badges: string[] }>('/api/social/game/spin', {
+          method: 'POST',
+          body: JSON.stringify({ tz_offset_minutes: tzOffset() }),
+        });
+        window.setTimeout(() => {
+          setGame(data.game);
+          setMsg(`🎉 You won ${data.prize.label}!`);
+          setSpinning(false);
+        }, 900);
+      } else {
+        const today = new Date().toDateString();
+        if (guest.lastSpin === today) {
+          setMsg('Already spun today — come back tomorrow! 🎡');
+          setSpinning(false); return;
+        }
+        const prize = [10, 25, 50, 100][Math.floor(Math.random() * 4)];
+        const next = { ...guest, coins: guest.coins + prize,
+          lastSpin: today };
+        localStorage.setItem(GUEST_GAME_KEY, JSON.stringify(next));
+        window.setTimeout(() => {
+          setGuest(next);
+          setMsg(`🎉 You won ${prize} coins! (guest, this device only)`);
+          setSpinning(false);
+        }, 900);
+      }
+    } catch (err) {
+      setMsg(err instanceof Error ? err.message : 'Spin failed.');
+      setSpinning(false);
+    }
+  };
+
+  const spend = async (itemId: string) => {
+    try {
+      const data = await api<{ game: GameState }>('/api/social/game/spend', {
+        method: 'POST', body: JSON.stringify({ item_id: itemId }),
+      });
+      setGame(data.game); setMsg('Unlocked! 🎉');
+    } catch (err) {
+      setMsg(err instanceof Error ? err.message : 'Could not unlock.');
+    }
+  };
+
+  const coins = me ? (game?.coins ?? 0) : guest.coins;
+  const streak = me ? (game?.streak_days ?? 0) : guest.streak;
+  const spinAvailable = me ? game?.spin_available
+    : guest.lastSpin !== new Date().toDateString();
+  return (
+    <section aria-label="Streaks, coins and badges"
+      className="rounded-2xl border border-ink/5 bg-white p-4 shadow-card">
+      <h2 className="font-display text-xl font-semibold">
+        <span className="emoji-bounce inline-block" aria-hidden>🎮</span>{' '}
+        Streaks, coins &amp; badges
+      </h2>
+      <div className="mt-3 grid grid-cols-3 gap-2 text-center">
+        <div className="rounded-2xl bg-paper px-2 py-3">
+          <p className="text-2xl font-bold">🔥 {streak}</p>
+          <p className="text-[11px] font-semibold text-ink/50">day streak</p>
+        </div>
+        <div className="rounded-2xl bg-paper px-2 py-3">
+          <p className="text-2xl font-bold">🪙 {coins}</p>
+          <p className="text-[11px] font-semibold text-ink/50">coins</p>
+        </div>
+        <div className="rounded-2xl bg-paper px-2 py-3">
+          <p className="text-2xl font-bold">
+            🏅 {game ? game.badges.filter((b) => b.earned).length : '–'}
+          </p>
+          <p className="text-[11px] font-semibold text-ink/50">badges</p>
+        </div>
+      </div>
+      <p className="mt-2 text-xs leading-relaxed text-ink/55">
+        Earn coins for merges, tools, daily check-ins, streaks and the
+        puzzle. {me
+          ? 'Progress is saved to your account on the server.'
+          : 'Guest mode: progress lives only in this browser — create a free profile to save it on the server.'}{' '}
+        Coins are fun-only, no cash value.
+      </p>
+      <div className="mt-3 flex items-center gap-4">
+        <div aria-hidden
+          className="grid h-24 w-24 shrink-0 place-items-center rounded-full text-3xl shadow-card transition-transform duration-[900ms] ease-out"
+          style={{
+            transform: `rotate(${rotation}deg)`,
+            background: 'conic-gradient(#f59e0b 0 45deg,#ef4444 45deg 90deg,#8b5cf6 90deg 135deg,#06b6d4 135deg 180deg,#22c55e 180deg 225deg,#ec4899 225deg 270deg,#eab308 270deg 315deg,#3b82f6 315deg 360deg)',
+          }}>
+          <span className="grid h-10 w-10 place-items-center rounded-full bg-white text-xl">🎡</span>
+        </div>
+        <div>
+          <button type="button" onClick={spin}
+            disabled={spinning || spinAvailable === false}
+            className={btnDark}>
+            {spinning ? 'Spinning…'
+              : spinAvailable === false ? 'Spun today ✓'
+              : '🎡 Daily spin — free'}
+          </button>
+          <p className="mt-1.5 text-xs text-ink/50">
+            Once a day. Win coins or a cosmetic unlock.
+          </p>
+          {msg && <p role="status" className="mt-1 text-sm font-semibold text-accent">{msg}</p>}
+        </div>
+      </div>
+      {game && (
+        <>
+          <div className="mt-4 flex flex-wrap gap-1.5" aria-label="Badges">
+            {game.badges.map((b) => (
+              <span key={b.id} title={`${b.name} — ${b.hint}`}
+                className={`rounded-full px-2.5 py-1 text-xs font-semibold ${
+                  b.earned ? 'bg-amber-100 text-amber-900'
+                    : 'bg-paper text-ink/35 grayscale'}`}>
+                {b.emoji} {b.name}
+              </span>
+            ))}
+          </div>
+          <h3 className="mt-4 text-sm font-semibold">Coin shop</h3>
+          <div className="mt-2 grid gap-2 sm:grid-cols-2">
+            {game.shop.map((item) => {
+              const owned = game.unlocked_items.includes(item.id);
+              return (
+                <div key={item.id}
+                  className="flex items-center gap-2 rounded-2xl bg-paper px-3 py-2.5">
+                  <span className="text-xl" aria-hidden>{item.emoji}</span>
+                  <span className="min-w-0 flex-1">
+                    <span className="block truncate text-sm font-semibold">{item.name}</span>
+                    <span className="text-xs text-ink/50">🪙 {item.price}</span>
+                  </span>
+                  <button type="button" disabled={owned}
+                    onClick={() => spend(item.id)} className={btnLight}>
+                    {owned ? 'Owned ✓' : 'Unlock'}
+                  </button>
+                </div>
+              );
+            })}
+          </div>
+        </>
+      )}
+    </section>
+  );
+}
+
+interface PuzzleData { day: string; attempted: boolean;
+  correct: boolean | null; points: number; elapsed_seconds: number | null;
+  puzzle: { id: number; category: string; question: string;
+    choices: string[] | null } }
+
+function PuzzlePanel() {
+  const [data, setData] = useState<PuzzleData | null>(null);
+  const [choice, setChoice] = useState('');
+  const [result, setResult] = useState('');
+  const [board, setBoard] = useState<{ daily: Array<Record<string, unknown>>;
+    all_time: Array<Record<string, unknown>> } | null>(null);
+  const [seconds, setSeconds] = useState(0);
+  const startedRef = useRef<number | null>(null);
+
+  const loadBoard = useCallback(async () => {
+    try {
+      setBoard(await api(`/api/social/puzzle/leaderboard?tz_offset_minutes=${tzOffset()}`));
+    } catch { /* quiet */ }
+  }, []);
+  useEffect(() => {
+    (async () => {
+      try {
+        const d = await api<PuzzleData & { ok: boolean }>(
+          `/api/social/puzzle/today?tz_offset_minutes=${tzOffset()}`);
+        setData(d);
+        if (!d.attempted) startedRef.current = Date.now();
+      } catch { /* signed out */ }
+      void loadBoard();
+    })();
+  }, [loadBoard]);
+  useEffect(() => {
+    if (!data || data.attempted || result) return;
+    const id = window.setInterval(() => {
+      if (startedRef.current) {
+        setSeconds(Math.floor((Date.now() - startedRef.current) / 1000));
+      }
+    }, 500);
+    return () => window.clearInterval(id);
+  }, [data, result]);
+
+  const answer = async () => {
+    if (!choice) return;
+    try {
+      const r = await api<{ correct: boolean; correct_answer: string;
+        points: number; coins_earned: number; elapsed_seconds: number }>(
+        '/api/social/puzzle/answer', {
+          method: 'POST',
+          body: JSON.stringify({ answer: choice,
+            tz_offset_minutes: tzOffset() }),
+        });
+      setResult(r.correct
+        ? `🎉 Correct in ${r.elapsed_seconds}s! +${r.points} points, +${r.coins_earned} coins.`
+        : `❌ Not quite — the answer was ${r.correct_answer}. New puzzle tomorrow!`);
+      setData((d) => (d ? { ...d, attempted: true, correct: r.correct,
+        points: r.points, elapsed_seconds: r.elapsed_seconds } : d));
+      window.dispatchEvent(new CustomEvent('wersely-game'));
+      void loadBoard();
+    } catch (err) {
+      setResult(err instanceof Error ? err.message : 'Could not answer.');
+    }
+  };
+
+  if (!data) return null;
+  return (
+    <section aria-label="Daily hard puzzle"
+      className="rounded-2xl border border-ink/5 bg-white p-4 shadow-card">
+      <h2 className="font-display text-xl font-semibold">
+        <span className="emoji-bounce inline-block" aria-hidden>🧩</span>{' '}
+        Daily hard puzzle
+        <span className="ml-2 rounded-full bg-accent-soft px-2 py-0.5 align-middle text-[11px] font-bold uppercase tracking-wider text-accent">
+          {data.puzzle.category}
+        </span>
+      </h2>
+      <p className="mt-1 text-xs text-ink/50">
+        One of 1000 original questions, same for everyone today.
+        {!data.attempted && !result && <> ⏱️ {seconds}s — faster = more points.</>}
+      </p>
+      <p className="mt-3 rounded-2xl bg-paper px-4 py-3 font-medium">
+        {data.puzzle.question}
+      </p>
+      {data.attempted && !result ? (
+        <p role="status" className="mt-3 text-sm font-semibold">
+          {data.correct
+            ? `✅ Solved today in ${data.elapsed_seconds}s · ${data.points} points`
+            : '❌ Attempted today — new puzzle tomorrow!'}
+        </p>
+      ) : !result && (
+        <>
+          <div className="mt-3 grid grid-cols-2 gap-2">
+            {(data.puzzle.choices || []).map((c) => (
+              <button key={c} type="button" aria-pressed={choice === c}
+                onClick={() => setChoice(c)}
+                className={`min-h-[48px] rounded-2xl border px-3 py-2.5 font-semibold transition active:scale-95 ${
+                  choice === c ? 'border-accent bg-accent-soft'
+                    : 'border-ink/10 bg-white hover:border-accent'}`}>
+                {c}
+              </button>
+            ))}
+          </div>
+          <button type="button" disabled={!choice} onClick={answer}
+            className={`${btnDark} mt-3`}>
+            Lock in answer (once only)
+          </button>
+        </>
+      )}
+      {result && <p role="status" className="mt-3 text-sm font-semibold text-accent">{result}</p>}
+      {board && (board.daily.length > 0 || board.all_time.length > 0) && (
+        <div className="mt-4 grid gap-3 sm:grid-cols-2">
+          {([['🏆 Today', board.daily], ['👑 All-time', board.all_time]] as const)
+            .map(([title, rows]) => (
+              <div key={title}>
+                <h3 className="text-sm font-semibold">{title}</h3>
+                <ol className="mt-1.5 space-y-1 text-sm">
+                  {rows.slice(0, 5).map((r, i) => (
+                    <li key={i} className="flex justify-between rounded-xl bg-paper px-3 py-1.5">
+                      <span className="truncate font-medium">
+                        {i + 1}. {String(r.username)}
+                      </span>
+                      <span className="shrink-0 text-ink/55">
+                        {String(r.points)} pts
+                        {r.elapsed_seconds ? ` · ${String(r.elapsed_seconds)}s` : ''}
+                      </span>
+                    </li>
+                  ))}
+                  {rows.length === 0 && (
+                    <li className="text-ink/45">No solvers yet — be first!</li>
+                  )}
+                </ol>
+              </div>
+            ))}
+        </div>
+      )}
+    </section>
+  );
+}
+
+function ComplimentsPanel({ friends }: { friends: SocialUser[] }) {
+  const [bank, setBank] = useState<string[]>([]);
+  const [recent, setRecent] = useState<Array<{ id: number; text: string }>>([]);
+  const [friendId, setFriendId] = useState('');
+  const [pick, setPick] = useState('');
+  const [custom, setCustom] = useState('');
+  const [msg, setMsg] = useState('');
+  useEffect(() => {
+    (async () => {
+      try {
+        const b = await api<{ compliments: string[] }>('/api/social/compliments/bank');
+        setBank(b.compliments);
+        const inc = await api<{ recent: Array<{ id: number; text: string }> }>(
+          '/api/social/compliments/incoming');
+        setRecent(inc.recent);
+      } catch { /* quiet */ }
+    })();
+  }, []);
+  const send = async () => {
+    if (!friendId) { setMsg('Pick a friend first.'); return; }
+    try {
+      const r = await api<{ message: string }>(
+        `/api/social/compliments/${friendId}`, {
+          method: 'POST',
+          body: JSON.stringify(custom.trim()
+            ? { custom: custom.trim(), tz_offset_minutes: tzOffset() }
+            : { bank_index: Number(pick), tz_offset_minutes: tzOffset() }),
+        });
+      setMsg(r.message); setCustom('');
+    } catch (err) {
+      setMsg(err instanceof Error ? err.message : 'Could not send.');
+    }
+  };
+  return (
+    <section aria-label="Anonymous compliments"
+      className="rounded-2xl border border-ink/5 bg-white p-4 shadow-card">
+      <h2 className="font-display text-xl font-semibold">
+        <span className="emoji-bounce inline-block" aria-hidden>💌</span>{' '}
+        Daily compliment
+      </h2>
+      <p className="mt-1 text-xs leading-relaxed text-ink/55">
+        Send one anonymous compliment per friend per day. They see the
+        words, never your name (sender stored server-side only for abuse
+        handling).
+      </p>
+      {recent.length > 0 && (
+        <ul className="mt-3 space-y-1.5">
+          {recent.slice(0, 3).map((c) => (
+            <li key={c.id} className="rounded-2xl bg-accent-soft/50 px-3.5 py-2.5 text-sm">
+              💌 {c.text}
+            </li>
+          ))}
+        </ul>
+      )}
+      <div className="mt-3 space-y-2">
+        <select value={friendId} onChange={(e) => setFriendId(e.target.value)}
+          aria-label="Friend to compliment"
+          className="min-h-[44px] w-full rounded-full border border-ink/10 bg-white px-3.5 py-2 text-sm outline-none focus:border-accent">
+          <option value="">Choose a friend…</option>
+          {friends.map((f) => (
+            <option key={f.id} value={f.id}>{f.username}</option>
+          ))}
+        </select>
+        <select value={pick} onChange={(e) => setPick(e.target.value)}
+          aria-label="Pick a compliment"
+          className="min-h-[44px] w-full rounded-full border border-ink/10 bg-white px-3.5 py-2 text-sm outline-none focus:border-accent">
+          <option value="">Pick a compliment…</option>
+          {bank.map((c, i) => <option key={i} value={i}>{c}</option>)}
+        </select>
+        <input value={custom} maxLength={200}
+          onChange={(e) => setCustom(e.target.value)}
+          placeholder="…or write your own (filtered, kind only)"
+          aria-label="Custom compliment"
+          className="min-h-[44px] w-full rounded-full border border-ink/10 px-4 py-2 text-sm outline-none focus:border-accent" />
+        <button type="button" onClick={send} className={btnDark}>
+          Send anonymously 💌
+        </button>
+        {msg && <p role="status" className="text-sm font-medium text-accent">{msg}</p>}
+      </div>
+    </section>
+  );
+}
+
+interface AnonQuestion { id: number; question: string;
+  answer: string | null; status: string; reported?: boolean }
+
+function QuestionsPanel({ me, onMe }: {
+  me: SocialUser; onMe: (u: SocialUser) => void;
+}) {
+  const [questions, setQuestions] = useState<AnonQuestion[]>([]);
+  const [answers, setAnswers] = useState<Record<number, string>>({});
+  const [msg, setMsg] = useState('');
+  const load = useCallback(async () => {
+    try {
+      const d = await api<{ questions: AnonQuestion[] }>('/api/social/questions/me');
+      setQuestions(d.questions);
+    } catch { /* quiet */ }
+  }, []);
+  useEffect(() => { void load(); }, [load]);
+  const actQ = async (fn: () => Promise<{ message?: string }>) => {
+    try {
+      const r = await fn();
+      if (r.message) setMsg(r.message);
+      await load();
+    } catch (err) {
+      setMsg(err instanceof Error ? err.message : 'Something went wrong.');
+    }
+  };
+  return (
+    <section aria-label="Anonymous question box"
+      className="rounded-2xl border border-ink/5 bg-white p-4 shadow-card">
+      <h2 className="font-display text-xl font-semibold">
+        <span className="emoji-bounce inline-block" aria-hidden>❓</span>{' '}
+        Anonymous question box
+      </h2>
+      <label className="mt-3 flex items-start gap-2.5 text-sm">
+        <input type="checkbox" checked={Boolean(me.anon_questions_open)}
+          onChange={async (e) => {
+            try {
+              const d = await api<{ user: SocialUser }>('/api/social/me', {
+                method: 'PATCH',
+                body: JSON.stringify({ anon_questions_open: e.target.checked }),
+              });
+              onMe(d.user);
+              setMsg(e.target.checked
+                ? 'Question box open — people can ask you anonymously.'
+                : 'Question box closed.');
+            } catch { setMsg('Could not save.'); }
+          }}
+          className="mt-0.5 h-4 w-4 shrink-0 accent-[#b45309]" />
+        <span>
+          <strong>Open my question box</strong>
+          <span className="block text-xs leading-relaxed text-ink/55">
+            Anyone signed in can ask anonymously. You never see who asked
+            (their account is stored server-side only so abuse can be
+            reported/blocked). You choose what to answer publicly.
+          </span>
+        </span>
+      </label>
+      {msg && <p role="status" className="mt-2 text-sm font-medium text-accent">{msg}</p>}
+      <ul className="mt-3 space-y-2">
+        {questions.map((q) => (
+          <li key={q.id} className="rounded-2xl bg-paper px-3.5 py-3">
+            <p className="text-sm"><strong>Anonymous:</strong> {q.question}</p>
+            {q.answer
+              ? <p className="mt-1 text-sm text-ink/70">💬 {q.answer}</p>
+              : (
+                <div className="mt-2 flex gap-2">
+                  <input value={answers[q.id] || ''} maxLength={1000}
+                    onChange={(e) => setAnswers(
+                      (a) => ({ ...a, [q.id]: e.target.value }))}
+                    placeholder="Answer publicly…"
+                    aria-label="Your public answer"
+                    className="min-h-[44px] min-w-0 flex-1 rounded-full border border-ink/10 bg-white px-3.5 py-2 text-sm outline-none focus:border-accent" />
+                  <button type="button" className={btnDark}
+                    disabled={!(answers[q.id] || '').trim()}
+                    onClick={() => actQ(() => api(
+                      `/api/social/questions/${q.id}/answer`, {
+                        method: 'POST',
+                        body: JSON.stringify({ answer: answers[q.id] }),
+                      }))}>
+                    Answer
+                  </button>
+                </div>
+              )}
+            <div className="mt-2 flex flex-wrap gap-1.5">
+              <button type="button" className={btnLight}
+                onClick={() => actQ(() => api(
+                  `/api/social/questions/${q.id}/report`,
+                  { method: 'POST' }))}>
+                <Flag className="h-3.5 w-3.5" /> Report
+              </button>
+              <button type="button" className={btnLight}
+                onClick={() => actQ(() => api(
+                  `/api/social/questions/${q.id}/block-asker`,
+                  { method: 'POST' }))}>
+                <Ban className="h-3.5 w-3.5" /> Block asker
+              </button>
+              <button type="button" className={btnLight}
+                onClick={() => actQ(() => api(
+                  `/api/social/questions/${q.id}`,
+                  { method: 'DELETE' }))}>
+                <Trash2 className="h-3.5 w-3.5" /> Delete
+              </button>
+            </div>
+          </li>
+        ))}
+        {questions.length === 0 && (
+          <li className="text-sm text-ink/50">
+            No questions yet{me.anon_questions_open
+              ? ' — share your profile and wait for curious minds!'
+              : ' — open your box above to receive some.'}
+          </li>
+        )}
+      </ul>
+    </section>
+  );
+}
+
+interface Confession { id: number; text: string; mine: boolean;
+  created_at: number; reactions: Reaction[] }
+
+function ConfessionsPanel() {
+  const [items, setItems] = useState<Confession[]>([]);
+  const [draft, setDraft] = useState('');
+  const [msg, setMsg] = useState('');
+  const load = useCallback(async () => {
+    try {
+      const d = await api<{ confessions: Confession[] }>('/api/social/confessions');
+      setItems(d.confessions);
+    } catch { /* quiet */ }
+  }, []);
+  useEffect(() => { void load(); }, [load]);
+  const post = async () => {
+    try {
+      const r = await api<{ message: string }>('/api/social/confessions', {
+        method: 'POST', body: JSON.stringify({ text: draft.trim() }),
+      });
+      setMsg(r.message); setDraft(''); await load();
+    } catch (err) {
+      setMsg(err instanceof Error ? err.message : 'Could not post.');
+    }
+  };
+  const react = async (c: Confession, emoji: string | null) => {
+    try {
+      const r = await api<{ confession: Confession }>(
+        `/api/social/confessions/${c.id}/reactions`, emoji
+          ? { method: 'POST', body: JSON.stringify({ emoji }) }
+          : { method: 'DELETE' });
+      setItems((prev) => prev.map(
+        (x) => (x.id === c.id ? r.confession : x)));
+    } catch { /* quiet */ }
+  };
+  return (
+    <section aria-label="Confessions wall"
+      className="rounded-2xl border border-ink/5 bg-white p-4 shadow-card">
+      <h2 className="font-display text-xl font-semibold">
+        <span className="emoji-bounce inline-block" aria-hidden>🤫</span>{' '}
+        Confessions wall
+      </h2>
+      <p className="mt-1 text-xs leading-relaxed text-ink/55">
+        Post anonymously — nobody sees who you are (your account is stored
+        server-side only for abuse handling). Posts{' '}
+        <strong>auto-delete after 24 hours</strong>. Same safety filter as
+        chat: no phone numbers, offensive or illegal content. Confessions
+        are other users' words; Wersely can't guarantee their truth or
+        anyone's behaviour — you're responsible for what you post.
+      </p>
+      <div className="mt-3 flex gap-2">
+        <input value={draft} maxLength={500}
+          onChange={(e) => setDraft(e.target.value)}
+          placeholder="Confess something… (anonymous, 24h)"
+          aria-label="Your anonymous confession"
+          className="min-h-[44px] min-w-0 flex-1 rounded-full border border-ink/10 px-4 py-2 text-sm outline-none focus:border-accent" />
+        <button type="button" disabled={draft.trim().length < 3}
+          onClick={post} className={btnDark}>Post</button>
+      </div>
+      {msg && <p role="status" className="mt-2 text-sm font-medium text-accent">{msg}</p>}
+      <ul className="mt-3 space-y-2">
+        {items.map((c) => (
+          <li key={c.id} className="rounded-2xl bg-paper px-3.5 py-3">
+            <p className="text-sm leading-relaxed">{c.text}</p>
+            <p className="mt-1 text-[11px] text-ink/40">
+              Anonymous{c.mine ? ' (you)' : ''} · disappears in{' '}
+              {Math.max(1, Math.round(
+                (c.created_at + 86400 - Date.now() / 1000) / 3600))}h
+            </p>
+            <ReactionBar reactions={c.reactions}
+              onReact={(e) => react(c, e)}
+              onRemove={() => react(c, null)} />
+            <div className="mt-1.5 flex gap-1.5">
+              {!c.mine && (
+                <button type="button" className={btnLight}
+                  onClick={async () => {
+                    try {
+                      const r = await api<{ message: string }>(
+                        `/api/social/confessions/${c.id}/report`,
+                        { method: 'POST' });
+                      setMsg(r.message); await load();
+                    } catch { /* quiet */ }
+                  }}>
+                  <Flag className="h-3.5 w-3.5" /> Report
+                </button>
+              )}
+              {c.mine && (
+                <button type="button" className={btnLight}
+                  onClick={async () => {
+                    await api(`/api/social/confessions/${c.id}`,
+                      { method: 'DELETE' }).catch(() => {});
+                    await load();
+                  }}>
+                  <Trash2 className="h-3.5 w-3.5" /> Delete mine
+                </button>
+              )}
+            </div>
+          </li>
+        ))}
+        {items.length === 0 && (
+          <li className="text-sm text-ink/50">
+            Quiet wall… be the first confession today 🤫
+          </li>
+        )}
+      </ul>
+    </section>
+  );
+}
+
+interface TeamMember { id: number; username: string; role: string;
+  merges: number; tools: number; streak_days: number }
+interface TeamDetail { id: number; name: string; owner_id: number;
+  my_role: string | null; members: TeamMember[];
+  invited: TeamMember[];
+  activity: { total_merges: number; total_tools: number;
+    member_count: number };
+  announcements: Array<{ id: number; text: string; author: string;
+    created_at: number }>;
+  events: Array<{ kind: string; detail: string; actor: string;
+    created_at: number }>;
+  note: string }
+
+function TeamsPanel({ me }: { me: SocialUser }) {
+  const [teams, setTeams] = useState<Array<{ id: number; name: string;
+    my_role: string }>>([]);
+  const [invites, setInvites] = useState<Array<{ id: number;
+    name: string }>>([]);
+  const [team, setTeam] = useState<TeamDetail | null>(null);
+  const [name, setName] = useState('');
+  const [inviteName, setInviteName] = useState('');
+  const [announce, setAnnounce] = useState('');
+  const [msg, setMsg] = useState('');
+  const load = useCallback(async () => {
+    try {
+      const d = await api<{ teams: typeof teams; invites: typeof invites }>(
+        '/api/social/teams/mine');
+      setTeams(d.teams); setInvites(d.invites);
+    } catch { /* quiet */ }
+  }, []);
+  useEffect(() => { void load(); }, [load]);
+  const open = async (id: number) => {
+    try {
+      const d = await api<{ team: TeamDetail }>(`/api/social/teams/${id}`);
+      setTeam(d.team);
+    } catch (err) {
+      setMsg(err instanceof Error ? err.message : 'Could not open team.');
+    }
+  };
+  const actT = async (fn: () => Promise<{ message?: string;
+    team?: TeamDetail }>) => {
+    try {
+      const r = await fn();
+      if (r.message) setMsg(r.message);
+      if (r.team) setTeam(r.team);
+      await load();
+    } catch (err) {
+      setMsg(err instanceof Error ? err.message : 'Something went wrong.');
+    }
+  };
+  return (
+    <section aria-label="Team workspace"
+      className="rounded-2xl border border-ink/5 bg-white p-4 shadow-card">
+      <h2 className="font-display text-xl font-semibold">
+        <span className="emoji-bounce inline-block" aria-hidden>👥</span>{' '}
+        Team workspace
+      </h2>
+      <p className="mt-1 text-xs leading-relaxed text-ink/55">
+        Create a team, invite by username, share announcements and see
+        team activity. <strong>Documents are never stored or shared</strong>{' '}
+        in a team — PDFs stay private.
+      </p>
+      {msg && <p role="status" className="mt-2 text-sm font-medium text-accent">{msg}</p>}
+      {invites.map((t) => (
+        <div key={t.id}
+          className="mt-2 flex flex-wrap items-center gap-2 rounded-2xl bg-accent-soft/50 px-3.5 py-2.5 text-sm">
+          <span className="flex-1">Invited to <strong>{t.name}</strong></span>
+          <button type="button" className={btnDark}
+            onClick={() => actT(() => api(`/api/social/teams/${t.id}/accept`,
+              { method: 'POST' }))}>Accept</button>
+          <button type="button" className={btnLight}
+            onClick={() => actT(() => api(`/api/social/teams/${t.id}/decline`,
+              { method: 'POST' }))}>Decline</button>
+        </div>
+      ))}
+      <div className="mt-3 flex flex-wrap gap-2">
+        {teams.map((t) => (
+          <button key={t.id} type="button" onClick={() => open(t.id)}
+            className={team?.id === t.id ? btnDark : btnLight}>
+            {t.name} · {t.my_role}
+          </button>
+        ))}
+      </div>
+      <div className="mt-3 flex gap-2">
+        <input value={name} maxLength={60}
+          onChange={(e) => setName(e.target.value)}
+          placeholder="New team name…"
+          aria-label="New team name"
+          className="min-h-[44px] min-w-0 flex-1 rounded-full border border-ink/10 px-4 py-2 text-sm outline-none focus:border-accent" />
+        <button type="button" disabled={name.trim().length < 2}
+          className={btnDark}
+          onClick={() => actT(async () => {
+            const r = await api<{ team: TeamDetail }>('/api/social/teams', {
+              method: 'POST', body: JSON.stringify({ name: name.trim() }),
+            });
+            setName('');
+            return r;
+          })}>
+          Create team
+        </button>
+      </div>
+      {team && (
+        <div className="mt-4 rounded-2xl bg-paper px-3.5 py-3">
+          <p className="font-display text-lg font-semibold">
+            {team.name}
+            <span className="ml-2 text-xs font-semibold text-ink/50">
+              you: {team.my_role} · {team.activity.member_count} members ·{' '}
+              🧲 {team.activity.total_merges} merges · 🛠️{' '}
+              {team.activity.total_tools} tools
+            </span>
+          </p>
+          <ul className="mt-2 space-y-1.5">
+            {team.members.map((m) => (
+              <li key={m.id}
+                className="flex flex-wrap items-center gap-2 rounded-xl bg-white px-3 py-2 text-sm">
+                <span className="min-w-0 flex-1 truncate font-medium">
+                  {m.username}
+                  <span className="ml-1.5 text-xs text-ink/45">
+                    {m.role} · 🔥{m.streak_days} · 🧲{m.merges}
+                  </span>
+                </span>
+                {team.owner_id === me.id && m.id !== me.id && (
+                  <>
+                    <button type="button" className={btnLight}
+                      onClick={() => actT(() => api(
+                        `/api/social/teams/${team.id}/role`, {
+                          method: 'POST',
+                          body: JSON.stringify({ user_id: m.id,
+                            role: m.role === 'admin' ? 'member' : 'admin' }),
+                        }))}>
+                      {m.role === 'admin' ? 'Make member' : 'Make admin'}
+                    </button>
+                    <button type="button" className={btnLight}
+                      onClick={() => actT(() => api(
+                        `/api/social/teams/${team.id}/remove/${m.id}`,
+                        { method: 'POST' }))}>
+                      Remove
+                    </button>
+                  </>
+                )}
+              </li>
+            ))}
+            {team.invited.map((m) => (
+              <li key={m.id} className="px-3 py-1 text-sm text-ink/45">
+                ⏳ {m.username} — invite pending
+              </li>
+            ))}
+          </ul>
+          {(team.my_role === 'owner' || team.my_role === 'admin') && (
+            <div className="mt-3 flex gap-2">
+              <input value={inviteName}
+                onChange={(e) => setInviteName(e.target.value)}
+                placeholder="Invite by username…"
+                aria-label="Invite by username"
+                className="min-h-[44px] min-w-0 flex-1 rounded-full border border-ink/10 bg-white px-4 py-2 text-sm outline-none focus:border-accent" />
+              <button type="button" disabled={!inviteName.trim()}
+                className={btnDark}
+                onClick={() => actT(async () => {
+                  const r = await api<{ message: string }>(
+                    `/api/social/teams/${team.id}/invite`, {
+                      method: 'POST',
+                      body: JSON.stringify({ username: inviteName.trim() }),
+                    });
+                  setInviteName('');
+                  await open(team.id);
+                  return r;
+                })}>
+                Invite
+              </button>
+            </div>
+          )}
+          <h3 className="mt-4 text-sm font-semibold">📣 Announcements</h3>
+          <ul className="mt-1.5 space-y-1.5">
+            {team.announcements.map((a) => (
+              <li key={a.id} className="rounded-xl bg-white px-3 py-2 text-sm">
+                {a.text}
+                <span className="block text-[11px] text-ink/40">
+                  {a.author} · {new Date(a.created_at * 1000).toLocaleString()}
+                </span>
+              </li>
+            ))}
+            {team.announcements.length === 0 && (
+              <li className="text-sm text-ink/45">No announcements yet.</li>
+            )}
+          </ul>
+          <div className="mt-2 flex gap-2">
+            <input value={announce} maxLength={500}
+              onChange={(e) => setAnnounce(e.target.value)}
+              placeholder="Post an announcement… (filtered)"
+              aria-label="Team announcement"
+              className="min-h-[44px] min-w-0 flex-1 rounded-full border border-ink/10 bg-white px-4 py-2 text-sm outline-none focus:border-accent" />
+            <button type="button" disabled={announce.trim().length < 2}
+              className={btnDark}
+              onClick={() => actT(async () => {
+                const r = await api<{ team: TeamDetail }>(
+                  `/api/social/teams/${team.id}/announcements`, {
+                    method: 'POST',
+                    body: JSON.stringify({ text: announce.trim() }),
+                  });
+                setAnnounce('');
+                return r;
+              })}>
+              Post
+            </button>
+          </div>
+          {team.events.length > 0 && (
+            <>
+              <h3 className="mt-4 text-sm font-semibold">Recent activity</h3>
+              <ul className="mt-1 space-y-0.5 text-xs text-ink/55">
+                {team.events.slice(0, 8).map((e, i) => (
+                  <li key={i}>
+                    {e.actor} · {e.kind}
+                    {e.detail ? ` · ${e.detail}` : ''} ·{' '}
+                    {new Date(e.created_at * 1000).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}
+                  </li>
+                ))}
+              </ul>
+            </>
+          )}
+          <div className="mt-4 flex flex-wrap gap-2">
+            {team.owner_id === me.id ? (
+              <button type="button" className={btnLight}
+                onClick={() => actT(async () => {
+                  const r = await api<{ message: string }>(
+                    `/api/social/teams/${team.id}`, { method: 'DELETE' });
+                  setTeam(null);
+                  return r;
+                })}>
+                <Trash2 className="h-3.5 w-3.5" /> Delete team
+              </button>
+            ) : (
+              <button type="button" className={btnLight}
+                onClick={() => actT(async () => {
+                  const r = await api<{ message: string }>(
+                    `/api/social/teams/${team.id}/leave`,
+                    { method: 'POST' });
+                  setTeam(null);
+                  return r;
+                })}>
+                Leave team
+              </button>
+            )}
+          </div>
+          <p className="mt-2 text-[11px] text-ink/45">{team.note}</p>
+        </div>
+      )}
+    </section>
+  );
+}
+
+// ---- listen together: original WebAudio generated tracks ----
+interface ListenTrack { id: string; title: string; mood: string;
+  emoji: string; bpm: number }
+interface ListenSession { id: string; status: string; i_am_host: boolean;
+  host_id: number; guest_id: number; track_id: string; playing: boolean;
+  position: number; tracks: ListenTrack[] }
+
+const TRACK_SEEDS: Record<string, { root: number; scale: number[];
+  chords: number[][] }> = {
+  'lofi-rain': { root: 220, scale: [0, 3, 5, 7, 10],
+    chords: [[0, 3, 7], [-4, 0, 3], [-2, 2, 5], [-5, -1, 2]] },
+  'sunset-piano': { root: 261.6, scale: [0, 2, 4, 7, 9],
+    chords: [[0, 4, 7], [-3, 0, 4], [5, 9, 12], [7, 11, 14]] },
+  'chai-groove': { root: 196, scale: [0, 2, 4, 7, 9],
+    chords: [[0, 4, 7], [5, 9, 12], [7, 11, 14], [4, 7, 11]] },
+  'midnight-drive': { root: 174.6, scale: [0, 3, 5, 7, 10],
+    chords: [[0, 3, 7], [3, 7, 10], [-2, 2, 5], [5, 8, 12]] },
+  'monsoon-jazz': { root: 233.1, scale: [0, 2, 3, 7, 9],
+    chords: [[0, 4, 10], [5, 9, 15], [2, 6, 12], [7, 11, 17]] },
+  'morning-raga': { root: 293.7, scale: [0, 2, 4, 6, 7, 9, 11],
+    chords: [[0, 7, 12], [2, 9, 14], [4, 11, 16], [7, 14, 19]] },
+};
+
+function ListenPanel({ chatWith, me }: {
+  chatWith: SocialUser; me: SocialUser;
+}) {
+  const [session, setSession] = useState<ListenSession | null>(null);
+  const [invite, setInvite] = useState<ListenSession | null>(null);
+  const [tracks, setTracks] = useState<ListenTrack[]>([]);
+  const [trackId, setTrackId] = useState('lofi-rain');
+  const [volume, setVolume] = useState(0.7);
+  const [error, setError] = useState('');
+  const engineRef = useRef<{ ctx: AudioContext; gain: GainNode;
+    timer: number; key: string } | null>(null);
+  const sessionRef = useRef<ListenSession | null>(null);
+  sessionRef.current = session;
+
+  const stopAudio = useCallback(() => {
+    const eng = engineRef.current;
+    if (eng) {
+      window.clearInterval(eng.timer);
+      void eng.ctx.close().catch(() => {});
+      engineRef.current = null;
+    }
+  }, []);
+
+  const startAudio = useCallback((sess: ListenSession) => {
+    const track = sess.tracks.find((t) => t.id === sess.track_id)
+      || tracks.find((t) => t.id === sess.track_id);
+    const bpm = track?.bpm || 72;
+    const seed = TRACK_SEEDS[sess.track_id] || TRACK_SEEDS['lofi-rain'];
+    const key = `${sess.track_id}:${sess.playing}`;
+    if (engineRef.current?.key === key && sess.playing) return;
+    stopAudio();
+    if (!sess.playing || sess.status !== 'active') return;
+    const Ctx = window.AudioContext
+      || (window as unknown as { webkitAudioContext: typeof AudioContext })
+        .webkitAudioContext;
+    if (!Ctx) { setError('This browser cannot play generated audio.'); return; }
+    const ctx = new Ctx();
+    const gain = ctx.createGain();
+    gain.gain.value = volume * 0.5;
+    const filter = ctx.createBiquadFilter();
+    filter.type = 'lowpass'; filter.frequency.value = 2400;
+    gain.connect(filter); filter.connect(ctx.destination);
+    const eighth = 60 / bpm / 2;
+    let step = Math.floor(sess.position / eighth);
+    let nextTime = ctx.currentTime + 0.08;
+    const note = (semi: number, at: number, dur: number, type: OscillatorType,
+      vol: number) => {
+      const osc = ctx.createOscillator();
+      const g = ctx.createGain();
+      osc.type = type;
+      osc.frequency.value = seed.root * Math.pow(2, semi / 12);
+      g.gain.setValueAtTime(0, at);
+      g.gain.linearRampToValueAtTime(vol, at + 0.03);
+      g.gain.exponentialRampToValueAtTime(0.001, at + dur);
+      osc.connect(g); g.connect(gain);
+      osc.start(at); osc.stop(at + dur + 0.05);
+    };
+    const schedule = () => {
+      while (nextTime < ctx.currentTime + 0.45) {
+        const bar = Math.floor(step / 8) % seed.chords.length;
+        if (step % 8 === 0) {
+          seed.chords[bar].forEach((semi) =>
+            note(semi, nextTime, eighth * 8, 'triangle', 0.06));
+          note(seed.chords[bar][0] - 12, nextTime, eighth * 4, 'sine', 0.12);
+        }
+        // Deterministic gentle melody from the step number.
+        const pick = Math.abs(Math.sin(step * 12.9898) * 43758.5453) % 1;
+        if (pick > 0.35) {
+          const semi = seed.scale[Math.floor(pick * seed.scale.length)
+            % seed.scale.length] + 12;
+          note(semi, nextTime, eighth * 1.8, 'sine', 0.09);
+        }
+        step += 1;
+        nextTime += eighth;
+      }
+    };
+    schedule();
+    const timer = window.setInterval(schedule, 180);
+    engineRef.current = { ctx, gain, timer, key };
+    void ctx.resume().catch(() => {});
+  }, [stopAudio, tracks, volume]);
+
+  useEffect(() => () => stopAudio(), [stopAudio]);
+  useEffect(() => {
+    if (engineRef.current) {
+      engineRef.current.gain.gain.value = volume * 0.5;
+    }
+  }, [volume]);
+
+  const applySession = useCallback((sess: ListenSession | null) => {
+    setSession(sess);
+    if (sess && sess.status === 'active') startAudio(sess);
+    else stopAudio();
+  }, [startAudio, stopAudio]);
+
+  // Load tracks + any pending invite/session for this friend.
+  useEffect(() => {
+    let alive = true;
+    (async () => {
+      try {
+        const d = await api<{ tracks: ListenTrack[] }>('/api/social/listen/tracks');
+        if (alive) setTracks(d.tracks);
+        const pending = sessionStorage.getItem('wersely-listen-session');
+        if (pending) {
+          const s = await api<{ session: ListenSession }>(
+            `/api/social/listen/${pending}`);
+          if (alive && (s.session.host_id === chatWith.id
+              || s.session.guest_id === chatWith.id)) {
+            applySession(s.session);
+            return;
+          }
+        }
+        const inc = await api<{ invites: Array<ListenSession & {
+          host: SocialUser }> }>('/api/social/listen/incoming');
+        const mine = inc.invites.find((i) => i.host_id === chatWith.id);
+        if (alive && mine) setInvite(mine);
+      } catch { /* quiet */ }
+    })();
+    return () => { alive = false; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [chatWith.id]);
+
+  // Poll session state for sync (host controls, guest follows).
+  useEffect(() => {
+    if (!session || session.status === 'ended'
+        || session.status === 'declined'
+        || session.status === 'expired') return;
+    const id = window.setInterval(async () => {
+      try {
+        const d = await api<{ session: ListenSession }>(
+          `/api/social/listen/${session.id}`);
+        const prev = sessionRef.current;
+        if (!prev || prev.status !== d.session.status
+            || prev.track_id !== d.session.track_id
+            || prev.playing !== d.session.playing) {
+          applySession(d.session);
+        } else {
+          setSession(d.session);
+        }
+        if (d.session.status === 'ended') {
+          sessionStorage.removeItem('wersely-listen-session');
+        }
+      } catch { /* quiet */ }
+    }, 2000);
+    return () => window.clearInterval(id);
+  }, [session?.id, session?.status, applySession]);
+
+  const start = async () => {
+    setError('');
+    try {
+      const d = await api<{ session: ListenSession }>(
+        `/api/social/listen/${chatWith.id}`, {
+          method: 'POST', body: JSON.stringify({ track_id: trackId }),
+        });
+      sessionStorage.setItem('wersely-listen-session', d.session.id);
+      applySession(d.session);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not start.');
+    }
+  };
+  const join = async (sess: ListenSession) => {
+    try {
+      const d = await api<{ session: ListenSession }>(
+        `/api/social/listen/${sess.id}/join`, { method: 'POST' });
+      sessionStorage.setItem('wersely-listen-session', d.session.id);
+      setInvite(null);
+      applySession(d.session);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not join.');
+    }
+  };
+  const control = async (action: string, tid?: string) => {
+    if (!session) return;
+    try {
+      const d = await api<{ session: ListenSession }>(
+        `/api/social/listen/${session.id}/control`, {
+          method: 'POST',
+          body: JSON.stringify({ action, track_id: tid }),
+        });
+      applySession(d.session);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Control failed.');
+    }
+  };
+  const leave = async () => {
+    if (!session) return;
+    try {
+      await api(`/api/social/listen/${session.id}/leave`,
+        { method: 'POST' });
+    } catch { /* ignore */ }
+    sessionStorage.removeItem('wersely-listen-session');
+    applySession(null);
+  };
+
+  const currentTrack = (session?.tracks || tracks)
+    .find((t) => t.id === (session?.track_id || trackId));
+  return (
+    <div className="border-b border-ink/5 bg-accent-soft/30 px-5 py-3"
+      aria-label="Listen together">
+      <p className="text-sm font-semibold">
+        🎵 Listen together
+        <span className="ml-2 text-xs font-medium text-ink/50">
+          Original Wersely tracks — no copyrighted music, no links.
+          {session?.i_am_host ? ' You are the host.' : session ? ` ${chatWith.username} is hosting.` : ''}
+        </span>
+      </p>
+      {error && <p role="alert" className="mt-1 text-sm font-medium text-red-700">{error}</p>}
+      {invite && !session && (
+        <div className="mt-2 flex flex-wrap items-center gap-2 text-sm">
+          <span>{chatWith.username} invited you to listen together 🎧</span>
+          <button type="button" className={btnDark}
+            onClick={() => join(invite)}>Join &amp; play</button>
+          <button type="button" className={btnLight}
+            onClick={async () => {
+              await api(`/api/social/listen/${invite.id}/decline`,
+                { method: 'POST' }).catch(() => {});
+              setInvite(null);
+            }}>Decline</button>
+        </div>
+      )}
+      {!session && !invite && (
+        <div className="mt-2 flex flex-wrap items-center gap-2">
+          <select value={trackId} onChange={(e) => setTrackId(e.target.value)}
+            aria-label="Choose a track"
+            className="min-h-[44px] rounded-full border border-ink/10 bg-white px-3.5 py-2 text-sm outline-none focus:border-accent">
+            {tracks.map((t) => (
+              <option key={t.id} value={t.id}>
+                {t.emoji} {t.title} · {t.mood}
+              </option>
+            ))}
+          </select>
+          <button type="button" className={btnDark} onClick={start}>
+            🎧 Invite {chatWith.username}
+          </button>
+        </div>
+      )}
+      {session && (
+        <div className="mt-2 flex flex-wrap items-center gap-2">
+          <span className="text-sm font-medium">
+            {currentTrack?.emoji} {currentTrack?.title}
+            {' · '}{session.status === 'invited'
+              ? `waiting for ${chatWith.username} to join…`
+              : session.playing ? '▶ playing together'
+              : '⏸ paused'}
+            {' · '}{Math.floor(session.position / 60)}:
+            {String(Math.floor(session.position % 60)).padStart(2, '0')}
+          </span>
+          {session.i_am_host && session.status === 'active' && (
+            <>
+              <button type="button" className={btnLight}
+                onClick={() => control(session.playing ? 'pause' : 'play')}>
+                {session.playing ? '⏸ Pause' : '▶ Play'}
+              </button>
+              <select value={session.track_id}
+                aria-label="Change track (host)"
+                onChange={(e) => control('track', e.target.value)}
+                className="min-h-[44px] rounded-full border border-ink/10 bg-white px-3 py-2 text-sm outline-none focus:border-accent">
+                {(session.tracks || tracks).map((t) => (
+                  <option key={t.id} value={t.id}>{t.emoji} {t.title}</option>
+                ))}
+              </select>
+            </>
+          )}
+          <label className="flex items-center gap-1.5 text-xs font-medium text-ink/55">
+            🔊
+            <input type="range" min={0} max={1} step={0.05} value={volume}
+              aria-label="Volume"
+              onChange={(e) => setVolume(Number(e.target.value))}
+              className="w-20 accent-[#b45309]" />
+          </label>
+          <button type="button" className={btnLight} onClick={leave}>
+            {session.i_am_host ? 'End session' : 'Leave'}
+          </button>
+          <span className="w-full text-[11px] text-ink/45">
+            Sync is approximate (polling) — a second or two of drift is
+            normal. Session ends when either of you leaves or blocks.
+            Signed in as {me.username}.
+          </span>
+        </div>
+      )}
+    </div>
+  );
+}
+
+
 export default function SocialPage() {
   const [me, setMe] = useState<SocialUser | null>(null);
   const [checking, setChecking] = useState(true);
@@ -779,6 +2104,10 @@ export default function SocialPage() {
   const [deleting, setDeleting] = useState(false);
   const [showReset, setShowReset] = useState(false);
   const [alertPrefs, setAlertPrefs] = useState<AlertPrefs>(() => loadAlertPrefs());
+  const [askUser, setAskUser] = useState<SocialUser | null>(null);
+  const [askText, setAskText] = useState('');
+  const [askMsg, setAskMsg] = useState('');
+  const [publicQA, setPublicQA] = useState<AnonQuestion[]>([]);
   const [notifPerm, setNotifPerm] = useState<string>(
     () => ('Notification' in window ? Notification.permission : 'unsupported'));
   const lastIdRef = useRef(0);
@@ -810,6 +2139,16 @@ export default function SocialPage() {
       try {
         const data = await api<{ user: SocialUser }>('/api/social/me');
         setMe(data.user);
+        if (!sessionStorage.getItem('wersely-checkin')) {
+          sessionStorage.setItem('wersely-checkin', '1');
+          void api('/api/social/game/activity', {
+            method: 'POST',
+            body: JSON.stringify({ kind: 'login',
+              tz_offset_minutes: tzOffset(),
+              local_hour: new Date().getHours() }),
+          }).then(() => window.dispatchEvent(
+            new CustomEvent('wersely-game'))).catch(() => {});
+        }
         await refreshFriends();
         await refreshPeople();
       } catch {
@@ -834,19 +2173,14 @@ export default function SocialPage() {
     let alive = true;
     const load = async () => {
       try {
+        // Full latest page each poll so reactions + 24h expiry sync too.
         const data = await api<{ messages: Message[] }>(
-          `/api/social/chat/${chatWith.id}?after_id=${lastIdRef.current}&limit=200`);
+          `/api/social/chat/${chatWith.id}?limit=200`);
         if (!alive) return;
         if (data.messages.length) {
           lastIdRef.current = data.messages[data.messages.length - 1].id;
         }
-        // Messages disappear after 24 hours — drop expired ones from
-        // the open chat too, not just from the server.
-        setMessages((prev) => {
-          const seen = new Set(prev.map((m) => m.id));
-          return [...prev, ...data.messages.filter((m) => !seen.has(m.id))]
-            .filter(isLiveMessage);
-        });
+        setMessages(data.messages.filter(isLiveMessage));
       } catch { /* keep polling quietly */ }
     };
     const loadExchanges = async () => {
@@ -1195,6 +2529,20 @@ export default function SocialPage() {
     }
   };
 
+  const reactToMessage = async (m: Message, emoji: string | null) => {
+    if (!chatWith) return;
+    try {
+      const r = await api<{ reactions: Reaction[] }>(
+        `/api/social/chat/${chatWith.id}/messages/${m.id}/reactions`,
+        emoji ? { method: 'POST', body: JSON.stringify({ emoji }) }
+          : { method: 'DELETE' });
+      setMessages((prev) => prev.map(
+        (x) => (x.id === m.id ? { ...x, reactions: r.reactions } : x)));
+    } catch (err) {
+      setChatError(err instanceof Error ? err.message : 'Reaction failed.');
+    }
+  };
+
   const gifCategories = ['all', ...Array.from(new Set(gifs.map((g) => g.category)))];
   const visibleGifs = gifs.filter((g) =>
     (gifCategory === 'all' || g.category === gifCategory)
@@ -1237,7 +2585,11 @@ export default function SocialPage() {
           both people (screenshots can’t be recalled). Want to connect elsewhere?
           Use <strong>Exchange socials</strong> in chat — handles are shared only if both
           of you agree. Accepted friends can also make <strong>audio-only voice
-          calls</strong> — peer-to-peer, never recorded or monitored by Wersely. Automated filtering isn’t perfect, so block &amp; report are always
+          calls</strong> — peer-to-peer, never recorded or monitored by Wersely.
+          Plus reactions, listen-together original tracks, streaks/coins/
+          badges, a daily hard puzzle, anonymous compliments &amp; question
+          box, a 24-hour confessions wall, and team workspaces (no document
+          storage). Automated filtering isn’t perfect, so block &amp; report are always
           one tap away. <strong>Wersely cannot guarantee</strong> any user’s identity,
           behaviour or safety, on or off Wersely — you are responsible for your
           own actions and decisions when socialising (who you accept, what you
@@ -1382,6 +2734,9 @@ export default function SocialPage() {
           <p className="mt-4 text-center text-xs text-ink/45">
             Your sticker DP from the homepage comes with you. <span className="emoji-float inline-block" aria-hidden>🎴</span>
           </p>
+          <div className="mt-5 text-left">
+            <GamePanel me={null} />
+          </div>
           <p className="mt-3 text-center">
             <button type="button" onClick={() => setShowReset(true)}
               className="inline-flex min-h-[44px] items-center gap-1.5 rounded-full px-3 py-1.5 text-xs font-semibold text-ink/50 transition hover:text-red-600">
@@ -1577,6 +2932,13 @@ export default function SocialPage() {
               )}
             </section>
 
+            <GamePanel me={me} />
+            <PuzzlePanel />
+            <ComplimentsPanel friends={friends} />
+            <QuestionsPanel me={me} onMe={setMe} />
+            <ConfessionsPanel />
+            <TeamsPanel me={me} />
+
             <section aria-label="Account danger zone"
               className="rounded-2xl border border-red-200 bg-red-50/60 p-4">
               <h2 className="font-display text-lg font-semibold text-red-800">
@@ -1623,6 +2985,12 @@ export default function SocialPage() {
                   <ul className="mt-3 space-y-2">
                     {people.map((u) => (
                       <UserRow key={u.id} user={u}>
+                        {u.anon_questions_open && (
+                          <button type="button" className={btnLight}
+                            onClick={() => { setAskUser(u); setAskText(''); setAskMsg(''); setPublicQA([]); }}>
+                            ❓ Ask anonymously
+                          </button>
+                        )}
                         <button type="button" className={btnDark}
                           onClick={() => act(() => api('/api/social/friends/request', {
                             method: 'POST', body: JSON.stringify({ user_id: u.id }),
@@ -1744,6 +3112,7 @@ export default function SocialPage() {
                     <X className="h-4 w-4" />
                   </button>
                 </header>
+                <ListenPanel chatWith={chatWith} me={me} />
                 {showExchangeForm && (
                   <form onSubmit={requestExchange}
                     className="space-y-3 border-b border-ink/5 bg-accent-soft/40 px-5 py-4">
@@ -1841,6 +3210,9 @@ export default function SocialPage() {
                           <p className={`mt-1 text-right text-[10px] ${mine ? 'text-paper/50' : 'text-ink/35'}`}>
                             {new Date(m.created_at * 1000).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}
                           </p>
+                          <ReactionBar reactions={m.reactions} light={mine}
+                            onReact={(e) => reactToMessage(m, e)}
+                            onRemove={() => reactToMessage(m, null)} />
                         </div>
                       </div>
                     );
@@ -1935,6 +3307,74 @@ export default function SocialPage() {
         </div>
       )}
     
+      {askUser && me && (
+        <div className="fixed inset-0 z-50 grid place-items-center bg-ink/60 p-5 backdrop-blur-sm"
+          role="dialog" aria-modal="true"
+          aria-label={`Ask ${askUser.username} anonymously`}>
+          <div className="celebration-pop w-full max-w-md rounded-3xl bg-[#FAF6EF] p-7 shadow-lift">
+            <p className="text-center text-5xl" aria-hidden>❓</p>
+            <h2 className="mt-3 text-center font-display text-2xl font-semibold tracking-tight">
+              Ask {askUser.username} anonymously
+            </h2>
+            <p className="mt-2 text-center text-xs leading-relaxed text-ink/60">
+              They see the question, never your name. Your account is stored
+              server-side only so abuse can be reported/blocked. No phone
+              numbers, offensive or illegal content — filtered automatically.
+            </p>
+            <textarea value={askText} maxLength={500} rows={3}
+              onChange={(e) => setAskText(e.target.value)}
+              placeholder="Your anonymous question…"
+              aria-label="Your anonymous question"
+              className="mt-4 w-full resize-none rounded-xl border border-ink/10 bg-white px-3.5 py-2.5 text-sm outline-none focus:border-accent" />
+            {askMsg && <p role="status" className="mt-2 text-sm font-medium text-accent">{askMsg}</p>}
+            <div className="mt-4 flex gap-2">
+              <button type="button" disabled={askText.trim().length < 3}
+                className="min-h-[44px] flex-1 rounded-full bg-ink py-2.5 text-sm font-semibold text-paper transition hover:bg-accent active:scale-95 disabled:opacity-50"
+                onClick={async () => {
+                  try {
+                    const r = await api<{ message: string }>(
+                      `/api/social/questions/${askUser.id}`, {
+                        method: 'POST',
+                        body: JSON.stringify({ question: askText.trim() }),
+                      });
+                    setAskMsg(r.message); setAskText('');
+                  } catch (err) {
+                    setAskMsg(err instanceof Error ? err.message : 'Could not send.');
+                  }
+                }}>
+                Send anonymously
+              </button>
+              <button type="button"
+                className="min-h-[44px] flex-1 rounded-full border border-ink/15 bg-white py-2.5 text-sm font-semibold transition hover:border-ink/40 active:scale-95"
+                onClick={() => setAskUser(null)}>
+                Close
+              </button>
+            </div>
+            <button type="button" className={`${btnLight} mt-3`}
+              onClick={async () => {
+                try {
+                  const d = await api<{ questions: AnonQuestion[] }>(
+                    `/api/social/questions/user/${askUser.id}`);
+                  setPublicQA(d.questions);
+                  if (!d.questions.length) {
+                    setAskMsg('No public answers yet.');
+                  }
+                } catch { setAskMsg('Could not load answers.'); }
+              }}>
+              See their public answers
+            </button>
+            <ul className="mt-3 space-y-2">
+              {publicQA.map((q) => (
+                <li key={q.id} className="rounded-2xl bg-white px-3.5 py-2.5 text-sm">
+                  <strong>Anonymous:</strong> {q.question}
+                  <span className="block text-ink/65">💬 {q.answer}</span>
+                </li>
+              ))}
+            </ul>
+          </div>
+        </div>
+      )}
+
       {showDelete && me && (
         <div className="fixed inset-0 z-50 grid place-items-center bg-ink/60 p-5 backdrop-blur-sm"
           role="dialog" aria-modal="true" aria-label="Delete my account and all data">

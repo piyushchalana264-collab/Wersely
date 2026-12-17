@@ -1145,6 +1145,343 @@ check("microphone allowed for own origin only, camera off",
       and "camera=()" in r.headers.get("permissions-policy", ""))
 
 
+
+# ---- gamification, reactions, anon questions, listen, puzzle,
+# ---- compliments, teams, confessions, coming-soon interest
+eve, E = register("gameeve")
+frank, F = register("gamefrank")
+grace, G = register("gamegrace")
+heidi, H = register("gameheidi")
+
+
+def befriend(headers_a, name_b, headers_b):
+    client.post("/api/social/friends/request", headers=headers_a,
+                json={"username": name_b})
+    inc = client.get("/api/social/friends", headers=headers_b).json()["incoming"]
+    fid = [u for u in inc if u["username"] not in ("alice",)][-1]["friendship_id"]
+    client.post(f"/api/social/friends/{fid}/accept", headers=headers_b)
+
+
+befriend(E, "gamefrank", F)
+befriend(E, "gamegrace", G)
+
+# gamification: activity, streak, coins, badges, spin once/day, spend
+r = client.get("/api/social/game/me", headers=E)
+check("game state loads", r.status_code == 200
+      and r.json()["game"]["coins"] == 0
+      and len(r.json()["game"]["badges"]) >= 10)
+r = client.post("/api/social/game/activity", headers=E,
+                json={"kind": "merge", "tz_offset_minutes": 330,
+                      "local_hour": 2})
+check("merge earns coins + streak + first-merge/night-owl badges",
+      r.status_code == 200 and r.json()["coins_earned"] >= 10
+      and r.json()["game"]["streak_days"] == 1
+      and "first_merge" in r.json()["new_badges"]
+      and "night_owl" in r.json()["new_badges"], r.text[:200])
+r = client.post("/api/social/game/activity", headers=E,
+                json={"kind": "bogus"})
+check("unknown activity refused", r.status_code == 400)
+r = client.post("/api/social/game/spin", headers=E,
+                json={"tz_offset_minutes": 330})
+check("daily spin awards prize", r.status_code == 200
+      and r.json()["prize"]["label"])
+coins_after_spin = r.json()["game"]["coins"]
+r = client.post("/api/social/game/spin", headers=E,
+                json={"tz_offset_minutes": 330})
+check("second spin same day refused", r.status_code == 409)
+r = client.post("/api/social/game/spend", headers=E,
+                json={"item_id": "accent-sunset"})
+check("spend without enough coins refused or unlocks",
+      r.status_code in (200, 400))
+r = client.post("/api/social/game/spend", headers=E,
+                json={"item_id": "nope"})
+check("unknown shop item refused", r.status_code == 404)
+# give eve coins via repeated merges up to daily cap then spend
+for _ in range(12):
+    client.post("/api/social/game/activity", headers=E,
+                json={"kind": "merge", "tz_offset_minutes": 330})
+r = client.get("/api/social/game/me?tz_offset_minutes=330", headers=E)
+check("merge coin cap applies (no infinite farming)",
+      r.json()["game"]["coins"] <= coins_after_spin + 100)
+if r.json()["game"]["coins"] >= 100 and \
+        "accent-sunset" not in r.json()["game"]["unlocked_items"]:
+    r = client.post("/api/social/game/spend", headers=E,
+                    json={"item_id": "accent-sunset"})
+    check("coin spend unlocks accent", r.status_code == 200
+          and "accent-sunset" in r.json()["game"]["unlocked_items"])
+    r = client.post("/api/social/game/spend", headers=E,
+                    json={"item_id": "accent-sunset"})
+    check("double-buy refused", r.status_code == 409)
+
+# reactions: set, change, counts/who, remove, non-friend refused
+r = client.post(f"/api/social/chat/{frank['id']}", headers=E,
+                json={"body": "react to me"})
+mid = r.json()["message"]["id"]
+r = client.post(f"/api/social/chat/{eve['id']}/messages/{mid}/reactions",
+                headers=F, json={"emoji": "🔥"})
+check("friend reacts", r.status_code == 200
+      and r.json()["reactions"][0]["count"] == 1
+      and r.json()["reactions"][0]["users"][0]["username"] == "gamefrank")
+r = client.post(f"/api/social/chat/{eve['id']}/messages/{mid}/reactions",
+                headers=F, json={"emoji": "❤️"})
+check("re-react changes (one per user)", r.status_code == 200
+      and len(r.json()["reactions"]) == 1
+      and r.json()["reactions"][0]["emoji"] == "❤️")
+r = client.get(f"/api/social/chat/{frank['id']}", headers=E)
+msg = [m for m in r.json()["messages"] if m["id"] == mid][0]
+check("reactions appear in chat list with who reacted",
+      msg["reactions"][0]["count"] == 1
+      and msg["reactions"][0]["mine"] is False)
+r = client.post(f"/api/social/chat/{eve['id']}/messages/{mid}/reactions",
+                headers=H, json={"emoji": "🔥"})
+check("non-friend cannot react", r.status_code == 403)
+r = client.post(f"/api/social/chat/{eve['id']}/messages/{mid}/reactions",
+                headers=F, json={"emoji": "💩"})
+check("off-picker emoji refused", r.status_code == 400)
+r = client.delete(f"/api/social/chat/{eve['id']}/messages/{mid}/reactions",
+                  headers=F)
+check("reaction removed", r.status_code == 200
+      and r.json()["reactions"] == [])
+
+# anonymous question box: opt-in, ask, hidden asker, moderation,
+# answer publicly, report/block-asker, rate limit
+r = client.post(f"/api/social/questions/{frank['id']}", headers=E,
+                json={"question": "What is your favourite PDF tool?"})
+check("ask refused while box closed", r.status_code == 403)
+r = client.patch("/api/social/me", headers=F,
+                 json={"anon_questions_open": True})
+check("owner opens question box", r.status_code == 200
+      and r.json()["user"]["anon_questions_open"] is True)
+r = client.post(f"/api/social/questions/{frank['id']}", headers=E,
+                json={"question": "call me on 9876543210 please"})
+check("phone number in question blocked", r.status_code == 403)
+r = client.post(f"/api/social/questions/{frank['id']}", headers=E,
+                json={"question": "What is your favourite PDF tool?"})
+check("anonymous question sent", r.status_code == 200)
+qid = r.json()["question_id"]
+r = client.get("/api/social/questions/me", headers=F)
+q = [x for x in r.json()["questions"] if x["id"] == qid][0]
+check("asker hidden from owner", q["asker"] == "Anonymous"
+      and "gameeve" not in str(q))
+r = client.post(f"/api/social/questions/{qid}/answer", headers=E,
+                json={"answer": "Merge, obviously"})
+check("non-owner cannot answer", r.status_code == 404)
+r = client.post(f"/api/social/questions/{qid}/answer", headers=F,
+                json={"answer": "Merge, obviously 🧲"})
+check("owner answers publicly", r.status_code == 200
+      and r.json()["question"]["status"] == "answered")
+r = client.get(f"/api/social/questions/user/{frank['id']}", headers=G)
+check("public answered Q&A visible, asker still hidden",
+      len(r.json()["questions"]) == 1
+      and "gameeve" not in str(r.json()["questions"]))
+r = client.post(f"/api/social/questions/{frank['id']}", headers=F,
+                json={"question": "asking myself?"})
+check("cannot ask yourself", r.status_code == 400)
+
+# listen together: invite, join, host control, guest cannot control,
+# leave ends, non-friend refused
+r = client.get("/api/social/listen/tracks", headers=E)
+check("original track catalog", r.status_code == 200
+      and len(r.json()["tracks"]) == 6)
+r = client.post(f"/api/social/listen/{heidi['id']}", headers=E,
+                json={"track_id": "lofi-rain"})
+check("cannot listen with non-friend", r.status_code == 403)
+r = client.post(f"/api/social/listen/{frank['id']}", headers=E,
+                json={"track_id": "bogus-track"})
+check("unknown track refused", r.status_code == 400)
+r = client.post(f"/api/social/listen/{frank['id']}", headers=E,
+                json={"track_id": "lofi-rain"})
+check("listen invite created", r.status_code == 200
+      and r.json()["session"]["status"] == "invited")
+sid = r.json()["session"]["id"]
+r = client.get("/api/social/listen/incoming", headers=F)
+check("guest sees invite with host", len(r.json()["invites"]) == 1
+      and r.json()["invites"][0]["host"]["username"] == "gameeve")
+r = client.get(f"/api/social/listen/{sid}", headers=H)
+check("non-participant cannot see session", r.status_code == 404)
+r = client.post(f"/api/social/listen/{sid}/join", headers=F)
+check("guest joins, playback starts", r.status_code == 200
+      and r.json()["session"]["status"] == "active"
+      and r.json()["session"]["playing"] is True)
+r = client.post(f"/api/social/listen/{sid}/control", headers=F,
+                json={"action": "pause"})
+check("guest cannot control playback", r.status_code == 403)
+r = client.post(f"/api/social/listen/{sid}/control", headers=E,
+                json={"action": "track", "track_id": "chai-groove"})
+check("host changes track", r.status_code == 200
+      and r.json()["session"]["track_id"] == "chai-groove")
+r = client.post(f"/api/social/listen/{sid}/control", headers=E,
+                json={"action": "pause"})
+check("host pauses", r.json()["session"]["playing"] is False)
+r = client.post(f"/api/social/listen/{sid}/leave", headers=F)
+check("guest leaves, session ends", r.json()["session"]["status"] == "ended")
+
+# daily puzzle: bank 1000 unique, deterministic, once/day, leaderboard
+bank = social._puzzle_bank()
+check("puzzle bank is 1000 unique original questions",
+      len(bank) == 1000
+      and len({q["question"] for q in bank}) == 1000
+      and all(q["answer"] in q["choices"] for q in bank))
+r = client.get("/api/social/puzzle/today?tz_offset_minutes=330", headers=G)
+check("today's puzzle loads without answer",
+      r.status_code == 200 and "answer" not in r.json()["puzzle"]
+      and r.json()["bank_size"] == 1000)
+puzzle = social._puzzle_for_day(r.json()["day"])
+check("daily puzzle deterministic",
+      puzzle["id"] == r.json()["puzzle"]["id"])
+r = client.post("/api/social/puzzle/answer", headers=G,
+                json={"answer": puzzle["answer"],
+                      "tz_offset_minutes": 330})
+check("correct answer earns points + coins",
+      r.status_code == 200 and r.json()["correct"] is True
+      and r.json()["points"] > 0 and r.json()["coins_earned"] >= 20)
+r = client.post("/api/social/puzzle/answer", headers=G,
+                json={"answer": puzzle["answer"],
+                      "tz_offset_minutes": 330})
+check("second attempt same day refused", r.status_code == 409)
+r = client.get("/api/social/puzzle/leaderboard?tz_offset_minutes=330",
+               headers=G)
+check("leaderboards show solver",
+      any(row["username"] == "gamegrace" for row in r.json()["daily"])
+      and any(row["username"] == "gamegrace" for row in r.json()["all_time"]))
+
+# compliments: bank, send once/friend/day, anonymous inbox, custom filter
+r = client.get("/api/social/compliments/bank", headers=E)
+check("compliment bank original", len(r.json()["compliments"]) >= 25)
+r = client.post(f"/api/social/compliments/{frank['id']}", headers=E,
+                json={"bank_index": 0, "tz_offset_minutes": 330})
+check("compliment sent", r.status_code == 200)
+r = client.post(f"/api/social/compliments/{frank['id']}", headers=E,
+                json={"bank_index": 1, "tz_offset_minutes": 330})
+check("second compliment same friend/day refused", r.status_code == 409)
+r = client.get("/api/social/compliments/incoming", headers=F)
+check("receiver sees compliment, never sender",
+      len(r.json()["unseen"]) == 1
+      and "gameeve" not in str(r.json()["unseen"]))
+r = client.post(f"/api/social/compliments/{grace['id']}", headers=E,
+                json={"custom": "call 9876543210", "tz_offset_minutes": 330})
+check("custom compliment with phone blocked", r.status_code == 403)
+r = client.post(f"/api/social/compliments/{heidi['id']}", headers=E,
+                json={"bank_index": 2, "tz_offset_minutes": 330})
+check("compliment requires friendship", r.status_code == 403)
+r = client.post("/api/social/compliments/seen", headers=F)
+r = client.get("/api/social/compliments/incoming", headers=F)
+check("compliments marked seen", r.json()["unseen"] == [])
+
+# teams: create, invite, accept, roles, announcement filter, activity,
+# remove/leave/delete, non-member refused
+r = client.post("/api/social/teams", headers=E,
+                json={"name": "PDF Avengers"})
+check("team created, owner role", r.status_code == 200
+      and r.json()["team"]["my_role"] == "owner")
+team_id = r.json()["team"]["id"]
+r = client.get(f"/api/social/teams/{team_id}", headers=H)
+check("non-member cannot view team", r.status_code == 403)
+r = client.post(f"/api/social/teams/{team_id}/invite", headers=E,
+                json={"username": "gamefrank"})
+check("invite by username", r.status_code == 200)
+r = client.get("/api/social/teams/mine", headers=F)
+check("invitee sees invite", len(r.json()["invites"]) == 1)
+r = client.post(f"/api/social/teams/{team_id}/accept", headers=F)
+check("invite accepted", r.status_code == 200
+      and r.json()["team"]["activity"]["member_count"] == 2)
+r = client.post(f"/api/social/teams/{team_id}/invite", headers=F,
+                json={"username": "gamegrace"})
+check("member cannot invite", r.status_code == 403)
+r = client.post(f"/api/social/teams/{team_id}/role", headers=E,
+                json={"user_id": frank["id"], "role": "admin"})
+check("owner sets admin role", r.status_code == 200)
+r = client.post(f"/api/social/teams/{team_id}/announcements",
+                headers=F, json={"text": "call me 9876543210"})
+check("announcement with phone blocked", r.status_code == 403)
+r = client.post(f"/api/social/teams/{team_id}/announcements",
+                headers=F, json={"text": "Merge party Friday 🎉"})
+check("announcement posted", r.status_code == 200
+      and len(r.json()["team"]["announcements"]) == 1
+      and "never stored" in r.json()["team"]["note"])
+r = client.post(f"/api/social/teams/{team_id}/remove/{eve['id']}",
+                headers=F)
+check("owner cannot be removed", r.status_code == 400)
+r = client.delete(f"/api/social/teams/{team_id}", headers=F)
+check("non-owner cannot delete team", r.status_code == 403)
+r = client.post(f"/api/social/teams/{team_id}/leave", headers=F)
+check("member leaves", r.status_code == 200)
+r = client.delete(f"/api/social/teams/{team_id}", headers=E)
+check("owner deletes team", r.status_code == 200)
+
+# confessions: post, anonymous, moderation, reactions, report-hide,
+# delete own, rate limit
+r = client.post("/api/social/confessions", headers=E,
+                json={"text": "I merged 40 PDFs and told no one 🤫"})
+check("confession posted anonymously", r.status_code == 200
+      and r.json()["confession"]["author"] == "Anonymous"
+      and r.json()["confession"]["mine"] is True)
+cid = r.json()["confession"]["id"]
+r = client.post("/api/social/confessions", headers=E,
+                json={"text": "my number is 9876543210"})
+check("confession with phone blocked", r.status_code == 403)
+r = client.get("/api/social/confessions", headers=F)
+conf = [c for c in r.json()["confessions"] if c["id"] == cid][0]
+check("wall hides author identity", conf["mine"] is False
+      and "gameeve" not in str(conf))
+r = client.post(f"/api/social/confessions/{cid}/reactions", headers=F,
+                json={"emoji": "😂"})
+check("confession reaction", r.status_code == 200
+      and r.json()["confession"]["reactions"][0]["count"] == 1)
+r = client.post(f"/api/social/confessions/{cid}/report", headers=E)
+check("cannot report own confession", r.status_code == 400)
+for headers in (F, G, H):
+    r = client.post(f"/api/social/confessions/{cid}/report",
+                    headers=headers)
+check("3 reports hide confession pending review",
+      r.json()["hidden"] is True)
+r = client.get("/api/social/confessions", headers=F)
+check("hidden confession off the wall",
+      all(c["id"] != cid for c in r.json()["confessions"]))
+r = client.post("/api/social/confessions", headers=G,
+                json={"text": "a kind secret"})
+cid2 = r.json()["confession"]["id"]
+r = client.delete(f"/api/social/confessions/{cid2}", headers=E)
+check("cannot delete others' confession", r.status_code == 404)
+r = client.delete(f"/api/social/confessions/{cid2}", headers=G)
+check("delete own confession", r.status_code == 200)
+
+# coming-soon interest counting (guest device + signed-in, deduped)
+r = client.get("/api/social/coming-soon/interest")
+check("interest counts public", r.status_code == 200
+      and any(f["id"] == "video-calls" for f in r.json()["features"]))
+r = client.post("/api/social/coming-soon/interest",
+                json={"feature_id": "video-calls",
+                      "device_id": "test-device-123"})
+first_count = r.json()["interest"]
+r = client.post("/api/social/coming-soon/interest",
+                json={"feature_id": "video-calls",
+                      "device_id": "test-device-123"})
+check("interest deduped per device", r.json()["interest"] == first_count
+      and r.json()["already"] is True)
+r = client.post("/api/social/coming-soon/interest", headers=E,
+                json={"feature_id": "pdf-scanner"})
+check("signed-in interest counted", r.status_code == 200
+      and r.json()["interest"] >= 1)
+r = client.post("/api/social/coming-soon/interest",
+                json={"feature_id": "nope", "device_id": "test-device-123"})
+check("unknown feature refused", r.status_code == 404)
+
+# rules copy for new features
+r = client.get("/api/social/rules")
+rules = r.json()
+check("rules explain new features honestly",
+      "1000" in rules["daily_puzzle"]
+      and "stored server-side" in rules["anonymous_questions"]
+      and "stored server-side" in rules["compliments"]
+      and "never store" in rules["teams"]
+      and "auto-delete after 24 hours" in rules["confessions"]
+      and "no cash" in rules["gamification"]
+      and "original" in rules["listen_together"]
+      and "24 hours" in rules["reactions"])
+check("terms version bumped", rules["terms_version"] == "2026-12-18.2")
+
+
 print(f"\n{len(PASS)} passed, {len(FAIL)} failed")
 if FAIL:
     print("FAILED:", ", ".join(FAIL))

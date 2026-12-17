@@ -229,3 +229,24 @@ body {
 @media print {
   .wersely-chat { display: none !important; }
 }
+
+/* Coming Soon concept previews: original CSS animated mockup loops
+   (no external/copyrighted video). Respect reduced motion. */
+@keyframes concept-float { 0%,100% { transform: translateY(0); } 50% { transform: translateY(-7px); } }
+@keyframes concept-scan { 0% { top: 8%; } 50% { top: 86%; } 100% { top: 8%; } }
+@keyframes concept-ring { 0% { box-shadow: 0 0 0 0 rgba(34,197,94,.55); } 100% { box-shadow: 0 0 0 16px rgba(34,197,94,0); } }
+@keyframes concept-progress { from { width: 4%; } to { width: 96%; } }
+@keyframes concept-typing { 0%,60%,100% { transform: translateY(0); opacity:.4; } 30% { transform: translateY(-4px); opacity:1; } }
+@keyframes concept-pop { 0% { transform: scale(.7); opacity: 0; } 18% { transform: scale(1); opacity: 1; } 82% { opacity: 1; } 100% { opacity: .25; } }
+.concept-float { animation: concept-float 3s ease-in-out infinite; }
+.concept-scanline { animation: concept-scan 2.6s ease-in-out infinite; }
+.concept-ring { animation: concept-ring 1.6s ease-out infinite; }
+.concept-progress { animation: concept-progress 4s linear infinite; }
+.concept-typing span { display:inline-block; animation: concept-typing 1.2s ease-in-out infinite; }
+.concept-typing span:nth-child(2) { animation-delay: .15s; }
+.concept-typing span:nth-child(3) { animation-delay: .3s; }
+.concept-pop { animation: concept-pop 4s ease-in-out infinite; }
+@media (prefers-reduced-motion: reduce) {
+  .concept-float, .concept-scanline, .concept-ring, .concept-progress,
+  .concept-typing span, .concept-pop { animation: none; }
+}

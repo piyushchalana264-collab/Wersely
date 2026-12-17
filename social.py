@@ -82,7 +82,7 @@ BURST_PER_MINUTE = int(os.getenv("SOCIAL_BURST_PER_MINUTE", "30"))
 SESSION_DAYS = int(os.getenv("SOCIAL_SESSION_DAYS", "30"))
 MUTE_DURATIONS = [3600, 86400, 7 * 86400]  # 1h, 24h, 7d (escalating)
 SEVERE_MUTE_SECONDS = int(os.getenv("SOCIAL_SEVERE_MUTE_DAYS", "30")) * 86400
-TERMS_VERSION = "2026-12-18.1"
+TERMS_VERSION = "2026-12-18.2"
 MESSAGE_TTL_SECONDS = 24 * 3600  # messages disappear after 24 hours
 MESSAGE_CLEANUP_SECONDS = int(
     os.getenv("SOCIAL_MESSAGE_CLEANUP_SECONDS", "3600"))
@@ -179,6 +179,19 @@ def _purge_expired_messages(conn: sqlite3.Connection,
     cutoff = (time.time() if now is None else now) - MESSAGE_TTL_SECONDS
     conn.execute(
         "UPDATE reports SET message_id = NULL WHERE message_id IN "
+        "(SELECT id FROM messages WHERE created_at <= ?)", (cutoff,))
+    # Confessions auto-delete after 24 hours too.
+    conn.execute(
+        "DELETE FROM confession_reactions WHERE confession_id IN "
+        "(SELECT id FROM confessions WHERE created_at <= ?)", (cutoff,))
+    conn.execute(
+        "DELETE FROM confession_reports WHERE confession_id IN "
+        "(SELECT id FROM confessions WHERE created_at <= ?)", (cutoff,))
+    conn.execute("DELETE FROM confessions WHERE created_at <= ?",
+                 (cutoff,))
+    # Reactions expire with their message (24h), always.
+    conn.execute(
+        "DELETE FROM message_reactions WHERE message_id IN "
         "(SELECT id FROM messages WHERE created_at <= ?)", (cutoff,))
     cur = conn.execute(
         "DELETE FROM messages WHERE created_at <= ?", (cutoff,))
@@ -302,6 +315,129 @@ def _db() -> sqlite3.Connection:
                 );
                 CREATE INDEX IF NOT EXISTS idx_exchanges_pair
                     ON social_exchanges(requester_id, recipient_id, id);
+                CREATE TABLE IF NOT EXISTS message_reactions (
+                    message_id INTEGER NOT NULL REFERENCES messages(id),
+                    user_id INTEGER NOT NULL REFERENCES users(id),
+                    emoji TEXT NOT NULL,
+                    created_at REAL NOT NULL,
+                    PRIMARY KEY (message_id, user_id)
+                );
+                CREATE TABLE IF NOT EXISTS anon_questions (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    owner_id INTEGER NOT NULL REFERENCES users(id),
+                    asker_id INTEGER NOT NULL REFERENCES users(id),
+                    question TEXT NOT NULL,
+                    answer TEXT,
+                    status TEXT NOT NULL DEFAULT 'pending',
+                    reported INTEGER NOT NULL DEFAULT 0,
+                    created_at REAL NOT NULL,
+                    answered_at REAL
+                );
+                CREATE INDEX IF NOT EXISTS idx_anon_owner
+                    ON anon_questions(owner_id, status, id);
+                CREATE TABLE IF NOT EXISTS gamification (
+                    user_id INTEGER PRIMARY KEY REFERENCES users(id),
+                    coins INTEGER NOT NULL DEFAULT 0,
+                    streak_days INTEGER NOT NULL DEFAULT 0,
+                    last_active_date TEXT,
+                    total_merges INTEGER NOT NULL DEFAULT 0,
+                    total_tools INTEGER NOT NULL DEFAULT 0,
+                    spins INTEGER NOT NULL DEFAULT 0,
+                    last_spin_date TEXT,
+                    unlocked_items TEXT NOT NULL DEFAULT '[]',
+                    updated_at REAL NOT NULL DEFAULT 0
+                );
+                CREATE TABLE IF NOT EXISTS game_events (
+                    user_id INTEGER NOT NULL REFERENCES users(id),
+                    kind TEXT NOT NULL,
+                    day TEXT NOT NULL,
+                    count INTEGER NOT NULL DEFAULT 0,
+                    PRIMARY KEY (user_id, kind, day)
+                );
+                CREATE TABLE IF NOT EXISTS puzzle_attempts (
+                    user_id INTEGER NOT NULL REFERENCES users(id),
+                    day TEXT NOT NULL,
+                    puzzle_id INTEGER NOT NULL,
+                    started_at REAL NOT NULL,
+                    answered_at REAL,
+                    correct INTEGER NOT NULL DEFAULT 0,
+                    elapsed_seconds INTEGER,
+                    points INTEGER NOT NULL DEFAULT 0,
+                    PRIMARY KEY (user_id, day)
+                );
+                CREATE TABLE IF NOT EXISTS compliments (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    sender_id INTEGER NOT NULL REFERENCES users(id),
+                    receiver_id INTEGER NOT NULL REFERENCES users(id),
+                    text TEXT NOT NULL,
+                    day TEXT NOT NULL,
+                    created_at REAL NOT NULL,
+                    seen_at REAL,
+                    UNIQUE(sender_id, receiver_id, day)
+                );
+                CREATE TABLE IF NOT EXISTS teams (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    name TEXT NOT NULL,
+                    owner_id INTEGER NOT NULL REFERENCES users(id),
+                    created_at REAL NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS team_members (
+                    team_id INTEGER NOT NULL REFERENCES teams(id),
+                    user_id INTEGER NOT NULL REFERENCES users(id),
+                    role TEXT NOT NULL DEFAULT 'member',
+                    status TEXT NOT NULL DEFAULT 'invited',
+                    joined_at REAL,
+                    PRIMARY KEY (team_id, user_id)
+                );
+                CREATE TABLE IF NOT EXISTS team_announcements (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    team_id INTEGER NOT NULL REFERENCES teams(id),
+                    author_id INTEGER NOT NULL REFERENCES users(id),
+                    text TEXT NOT NULL,
+                    created_at REAL NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS team_events (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    team_id INTEGER NOT NULL REFERENCES teams(id),
+                    actor_id INTEGER NOT NULL REFERENCES users(id),
+                    kind TEXT NOT NULL,
+                    detail TEXT NOT NULL DEFAULT '',
+                    created_at REAL NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS confessions (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    author_id INTEGER NOT NULL REFERENCES users(id),
+                    text TEXT NOT NULL,
+                    status TEXT NOT NULL DEFAULT 'live',
+                    created_at REAL NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS confession_reactions (
+                    confession_id INTEGER NOT NULL
+                        REFERENCES confessions(id),
+                    user_id INTEGER NOT NULL REFERENCES users(id),
+                    emoji TEXT NOT NULL,
+                    created_at REAL NOT NULL,
+                    PRIMARY KEY (confession_id, user_id)
+                );
+                CREATE TABLE IF NOT EXISTS confession_reports (
+                    confession_id INTEGER NOT NULL
+                        REFERENCES confessions(id),
+                    reporter_id INTEGER NOT NULL REFERENCES users(id),
+                    created_at REAL NOT NULL,
+                    PRIMARY KEY (confession_id, reporter_id)
+                );
+                CREATE TABLE IF NOT EXISTS feature_interest (
+                    feature_id TEXT NOT NULL,
+                    identity TEXT NOT NULL,
+                    created_at REAL NOT NULL,
+                    PRIMARY KEY (feature_id, identity)
+                );
+                CREATE TABLE IF NOT EXISTS user_badges (
+                    user_id INTEGER NOT NULL REFERENCES users(id),
+                    badge_id TEXT NOT NULL,
+                    earned_at REAL NOT NULL,
+                    PRIMARY KEY (user_id, badge_id)
+                );
                 """
             )
             # Migrations for databases created before terms/exchange support.
@@ -328,6 +464,9 @@ def _db() -> sqlite3.Connection:
                  "ALTER TABLE users ADD COLUMN show_rank"
                  " INTEGER NOT NULL DEFAULT 1"),
                 ("rank_label", "ALTER TABLE users ADD COLUMN rank_label TEXT"),
+                ("anon_questions_open",
+                 "ALTER TABLE users ADD COLUMN anon_questions_open"
+                 " INTEGER NOT NULL DEFAULT 0"),
             ):
                 if col not in cols:
                     conn.execute(ddl)
@@ -411,6 +550,7 @@ def _public_user(row: sqlite3.Row, relationship: str | None = None) -> dict:
         "bio": _col(row, "bio"),
         "open_to_friends": bool(_col(row, "open_to_friends", 1)),
         "rank_label": _col(row, "rank_label") if show_rank else None,
+        "anon_questions_open": bool(_col(row, "anon_questions_open", 0)),
     }
     if relationship is not None:
         out["relationship"] = relationship
@@ -543,6 +683,7 @@ class ProfileIn(BaseModel):
     show_region: bool | None = None
     show_rank: bool | None = None
     rank_label: str | None = Field(default=None, max_length=40)
+    anon_questions_open: bool | None = None
 
 
 class DeleteAccountIn(BaseModel):
@@ -696,6 +837,10 @@ def update_me(body: ProfileIn, authorization: str | None = Header(default=None))
         if body.show_rank is not None:
             conn.execute("UPDATE users SET show_rank = ? WHERE id = ?",
                          (int(body.show_rank), user["id"]))
+        if body.anon_questions_open is not None:
+            conn.execute(
+                "UPDATE users SET anon_questions_open = ? WHERE id = ?",
+                (int(body.anon_questions_open), user["id"]))
         if body.rank_label is not None:
             conn.execute("UPDATE users SET rank_label = ? WHERE id = ?",
                          (_clean_rank(body.rank_label), user["id"]))
@@ -759,6 +904,55 @@ def _delete_account(body: DeleteAccountIn,
             conn.execute(
                 "DELETE FROM moderation_log WHERE user_id = ?", (uid,))
             conn.execute(
+                "DELETE FROM message_reactions WHERE user_id = ?"
+                " OR message_id IN (SELECT id FROM messages"
+                " WHERE sender_id = ? OR recipient_id = ?)",
+                (uid, uid, uid))
+            conn.execute(
+                "DELETE FROM anon_questions"
+                " WHERE owner_id = ? OR asker_id = ?", (uid, uid))
+            conn.execute(
+                "DELETE FROM confession_reactions WHERE user_id = ?"
+                " OR confession_id IN (SELECT id FROM confessions"
+                " WHERE author_id = ?)", (uid, uid))
+            conn.execute(
+                "DELETE FROM confession_reports WHERE reporter_id = ?"
+                " OR confession_id IN (SELECT id FROM confessions"
+                " WHERE author_id = ?)", (uid, uid))
+            conn.execute(
+                "DELETE FROM confessions WHERE author_id = ?", (uid,))
+            conn.execute(
+                "DELETE FROM feature_interest WHERE identity = ?",
+                (f"user:{uid}",))
+            conn.execute(
+                "DELETE FROM puzzle_attempts WHERE user_id = ?", (uid,))
+            conn.execute(
+                "DELETE FROM compliments WHERE sender_id = ?"
+                " OR receiver_id = ?", (uid, uid))
+            for _tid in [r[0] for r in conn.execute(
+                    "SELECT id FROM teams WHERE owner_id = ?", (uid,))]:
+                conn.execute("DELETE FROM team_events WHERE team_id = ?",
+                             (_tid,))
+                conn.execute(
+                    "DELETE FROM team_announcements WHERE team_id = ?",
+                    (_tid,))
+                conn.execute(
+                    "DELETE FROM team_members WHERE team_id = ?", (_tid,))
+                conn.execute("DELETE FROM teams WHERE id = ?", (_tid,))
+            conn.execute(
+                "DELETE FROM team_events WHERE actor_id = ?", (uid,))
+            conn.execute(
+                "DELETE FROM team_announcements WHERE author_id = ?",
+                (uid,))
+            conn.execute(
+                "DELETE FROM team_members WHERE user_id = ?", (uid,))
+            conn.execute("DELETE FROM user_badges WHERE user_id = ?",
+                         (uid,))
+            conn.execute("DELETE FROM game_events WHERE user_id = ?",
+                         (uid,))
+            conn.execute("DELETE FROM gamification WHERE user_id = ?",
+                         (uid,))
+            conn.execute(
                 "DELETE FROM social_exchanges"
                 " WHERE requester_id = ? OR recipient_id = ?", (uid, uid))
             conn.execute(
@@ -776,6 +970,7 @@ def _delete_account(body: DeleteAccountIn,
     finally:
         conn.close()
     _purge_user_calls(uid)
+    _purge_user_listen(uid)
     # Drop in-memory traces too (anti-spam burst + login/delete throttles).
     with _burst_lock:
         _burst.pop(uid, None)
@@ -1445,6 +1640,7 @@ def block_user(other_id: int, authorization: str | None = Header(default=None)):
                      (low, high))
         conn.commit()
         _end_calls_between(user["id"], other_id)
+        _end_listen_between(user["id"], other_id)
         return {"ok": True, "relationship": "blocked"}
     finally:
         conn.close()
@@ -1754,12 +1950,20 @@ def list_messages(other_id: int, after_id: int = 0, limit: int = 100,
                    ) ORDER BY id ASC""",
                 (user["id"], other_id, other_id, user["id"], cutoff, limit),
             ).fetchall()
+        reactions = _reactions_for(conn, [r["id"] for r in rows],
+                                   user["id"])
+        messages = []
+        for r in rows:
+            view = _message_view(r)
+            view["reactions"] = reactions.get(r["id"], [])
+            messages.append(view)
         return {
             "ok": True,
             "with": _public_user(other, "friends"),
             "messages_per_day": "unlimited",
             "message_ttl_hours": MESSAGE_TTL_SECONDS // 3600,
-            "messages": [_message_view(r) for r in rows],
+            "reaction_emojis": REACTION_EMOJIS,
+            "messages": messages,
         }
     finally:
         conn.close()
@@ -2135,6 +2339,1923 @@ def post_ice(call_id: str, body: IceCandidateIn,
         return {"ok": True, "seq": len(mine)}
 
 
+# ---------------------------------------------------------- gamification
+# Daily streak + Wersely coins + badges + daily spin, stored server-side
+# per Social account. Coins are fun-only: no cash value, never sold, and
+# spending only unlocks cosmetic accents/frames/character tokens. The
+# spin is server-authoritative (random prize chosen here, once per local
+# day) so the client cannot forge prizes. Daily caps stop farming.
+# Guests (no Social account) keep a local-only fallback in the browser;
+# it is labelled as such and does not sync.
+import datetime as _dt
+import json as _json
+
+BADGES = {
+    "first_merge": {"emoji": "🎉", "name": "First Merge",
+                    "hint": "Complete your first PDF merge"},
+    "merge_master": {"emoji": "🧲", "name": "Merge Master",
+                     "hint": "Complete 10 merges"},
+    "night_owl": {"emoji": "🦉", "name": "Night Owl",
+                  "hint": "Use a tool between midnight and 4 AM"},
+    "early_bird": {"emoji": "🌅", "name": "Early Bird",
+                   "hint": "Use a tool between 5 and 7 AM"},
+    "streak_3": {"emoji": "🔥", "name": "3-Day Streak",
+                 "hint": "Be active 3 days in a row"},
+    "streak_7": {"emoji": "⚡", "name": "7-Day Streak",
+                 "hint": "Be active 7 days in a row"},
+    "social_star": {"emoji": "🌟", "name": "Social Star",
+                    "hint": "Have 3 accepted friends"},
+    "helper": {"emoji": "🤝", "name": "Helper",
+               "hint": "Answer 3 anonymous questions"},
+    "spinner": {"emoji": "🎡", "name": "Lucky Spinner",
+                "hint": "Spin the daily wheel"},
+    "coin_hoarder": {"emoji": "🪙", "name": "Coin Hoarder",
+                     "hint": "Hold 500 coins at once"},
+    "collector": {"emoji": "🎴", "name": "Collector",
+                  "hint": "Unlock something with coins"},
+}
+SHOP_ITEMS = {
+    "accent-sunset": {"name": "Sunset accent", "emoji": "🌇", "price": 100,
+                      "kind": "theme_accent"},
+    "accent-mint": {"name": "Mint accent", "emoji": "🌿", "price": 100,
+                    "kind": "theme_accent"},
+    "accent-violet": {"name": "Violet accent", "emoji": "🔮", "price": 150,
+                      "kind": "theme_accent"},
+    "frame-gold": {"name": "Golden DP frame", "emoji": "👑", "price": 200,
+                   "kind": "dp_frame"},
+    "character-token": {"name": "Character token", "emoji": "🎴",
+                        "price": 250, "kind": "character"},
+}
+SPIN_PRIZES = [  # (weight, coins, item_or_None, label)
+    (30, 10, None, "10 coins"), (25, 25, None, "25 coins"),
+    (18, 50, None, "50 coins"), (12, 100, None, "100 coins"),
+    (8, 200, None, "200 coins"), (4, 0, "accent-mint", "Mint accent"),
+    (3, 0, "character-token", "Character token 🎴"),
+]
+ACTIVITY_COINS = {"merge": 10, "tool": 5, "login": 5}
+ACTIVITY_DAILY_CAP = {"merge": 10, "tool": 20, "login": 1}
+
+
+def _local_day(tz_offset_minutes: int | None) -> str:
+    offset = max(-720, min(840, tz_offset_minutes or 0))
+    return (_dt.datetime.now(_dt.timezone.utc)
+            + _dt.timedelta(minutes=offset)).date().isoformat()
+
+
+def _game_row(conn: sqlite3.Connection, user_id: int) -> sqlite3.Row:
+    conn.execute(
+        "INSERT OR IGNORE INTO gamification(user_id, updated_at)"
+        " VALUES (?,?)", (user_id, time.time()))
+    return conn.execute(
+        "SELECT * FROM gamification WHERE user_id = ?",
+        (user_id,)).fetchone()
+
+
+def _award_badges(conn: sqlite3.Connection, user_id: int,
+                  local_hour: int | None = None) -> list[str]:
+    row = _game_row(conn, user_id)
+    friends = conn.execute(
+        "SELECT COUNT(*) c FROM friendships WHERE status = 'accepted'"
+        " AND (user_low = ? OR user_high = ?)",
+        (user_id, user_id)).fetchone()["c"]
+    answers = conn.execute(
+        "SELECT COUNT(*) c FROM anon_questions WHERE owner_id = ?"
+        " AND status = 'answered'", (user_id,)).fetchone()["c"]
+    unlocked = _json.loads(row["unlocked_items"] or "[]")
+    earned = []
+    tests = {
+        "first_merge": row["total_merges"] >= 1,
+        "merge_master": row["total_merges"] >= 10,
+        "night_owl": local_hour is not None and 0 <= local_hour <= 4,
+        "early_bird": local_hour is not None and 5 <= local_hour <= 7,
+        "streak_3": row["streak_days"] >= 3,
+        "streak_7": row["streak_days"] >= 7,
+        "social_star": friends >= 3,
+        "helper": answers >= 3,
+        "spinner": row["spins"] >= 1,
+        "coin_hoarder": row["coins"] >= 500,
+        "collector": len(unlocked) >= 1,
+    }
+    for badge_id, ok in tests.items():
+        if ok:
+            cur = conn.execute(
+                "INSERT OR IGNORE INTO user_badges(user_id, badge_id,"
+                " earned_at) VALUES (?,?,?)",
+                (user_id, badge_id, time.time()))
+            if cur.rowcount:
+                earned.append(badge_id)
+    return earned
+
+
+def _game_view(conn: sqlite3.Connection, user_id: int,
+               tz_offset_minutes: int | None = None) -> dict:
+    row = _game_row(conn, user_id)
+    today = _local_day(tz_offset_minutes)
+    badges = {r["badge_id"]: r["earned_at"] for r in conn.execute(
+        "SELECT * FROM user_badges WHERE user_id = ?", (user_id,))}
+    return {
+        "coins": row["coins"], "streak_days": row["streak_days"],
+        "last_active_date": row["last_active_date"],
+        "total_merges": row["total_merges"],
+        "total_tools": row["total_tools"], "spins": row["spins"],
+        "spin_available": row["last_spin_date"] != today,
+        "unlocked_items": _json.loads(row["unlocked_items"] or "[]"),
+        "badges": [{"id": bid, **meta, "earned": bid in badges,
+                    "earned_at": badges.get(bid)}
+                   for bid, meta in BADGES.items()],
+        "shop": [{"id": iid, **meta} for iid, meta in SHOP_ITEMS.items()],
+        "note": ("Coins are fun-only with no cash value. Signed-in "
+                 "progress is stored on the server; guests keep a "
+                 "local-only fallback in their browser."),
+    }
+
+
+@router.get("/game/me")
+def game_me(tz_offset_minutes: int = 0,
+            authorization: str | None = Header(default=None)):
+    user = _current_user(authorization)
+    conn = _db()
+    try:
+        view = _game_view(conn, user["id"], tz_offset_minutes)
+        conn.commit()
+        return {"ok": True, "game": view}
+    finally:
+        conn.close()
+
+
+class ActivityIn(BaseModel):
+    kind: str  # merge | tool | login
+    tz_offset_minutes: int = 0
+    local_hour: int | None = None
+
+
+@router.post("/game/activity")
+def game_activity(body: ActivityIn,
+                  authorization: str | None = Header(default=None)):
+    user = _current_user(authorization)
+    if body.kind not in ACTIVITY_COINS:
+        raise HTTPException(400, "Unknown activity.")
+    if body.local_hour is not None and not 0 <= body.local_hour <= 23:
+        raise HTTPException(400, "Invalid local hour.")
+    today = _local_day(body.tz_offset_minutes)
+    conn = _db()
+    try:
+        row = _game_row(conn, user["id"])
+        conn.execute(
+            "INSERT OR IGNORE INTO game_events(user_id, kind, day, count)"
+            " VALUES (?,?,?,0)", (user["id"], body.kind, today))
+        ev = conn.execute(
+            "SELECT count FROM game_events WHERE user_id = ? AND kind = ?"
+            " AND day = ?", (user["id"], body.kind, today)).fetchone()
+        coins_earned = 0
+        if ev["count"] < ACTIVITY_DAILY_CAP[body.kind]:
+            coins_earned = ACTIVITY_COINS[body.kind]
+            conn.execute(
+                "UPDATE game_events SET count = count + 1 WHERE user_id = ?"
+                " AND kind = ? AND day = ?",
+                (user["id"], body.kind, today))
+        # Streak: consecutive local days with any activity.
+        streak = row["streak_days"]
+        if row["last_active_date"] != today:
+            yesterday = (_dt.date.fromisoformat(today)
+                         - _dt.timedelta(days=1)).isoformat()
+            streak = streak + 1 if row["last_active_date"] == yesterday else 1
+            if streak > 1:
+                coins_earned += min(25, streak * 2)  # streak bonus
+        conn.execute(
+            "UPDATE gamification SET coins = coins + ?, streak_days = ?,"
+            " last_active_date = ?,"
+            " total_merges = total_merges + ?,"
+            " total_tools = total_tools + ?, updated_at = ?"
+            " WHERE user_id = ?",
+            (coins_earned, streak, today,
+             1 if body.kind == "merge" else 0,
+             1 if body.kind in ("merge", "tool") else 0,
+             time.time(), user["id"]))
+        if body.kind in ("merge", "tool"):
+            for trow in conn.execute(
+                    "SELECT team_id FROM team_members WHERE user_id = ?"
+                    " AND status = 'active'", (user["id"],)):
+                _team_event(conn, trow["team_id"], user["id"],
+                            body.kind, "used a PDF tool"
+                            if body.kind == "tool" else "merged PDFs")
+        new_badges = _award_badges(conn, user["id"], body.local_hour)
+        view = _game_view(conn, user["id"], body.tz_offset_minutes)
+        conn.commit()
+        return {"ok": True, "coins_earned": coins_earned,
+                "new_badges": new_badges, "game": view}
+    finally:
+        conn.close()
+
+
+class SpinIn(BaseModel):
+    tz_offset_minutes: int = 0
+
+
+@router.post("/game/spin")
+def game_spin(body: SpinIn,
+              authorization: str | None = Header(default=None)):
+    user = _current_user(authorization)
+    today = _local_day(body.tz_offset_minutes)
+    conn = _db()
+    try:
+        row = _game_row(conn, user["id"])
+        if row["last_spin_date"] == today:
+            raise HTTPException(
+                409, "You already spun today — come back tomorrow! 🎡")
+        total = sum(w for w, *_ in SPIN_PRIZES)
+        roll = secrets.randbelow(total)
+        prize = SPIN_PRIZES[-1]
+        for candidate in SPIN_PRIZES:
+            if roll < candidate[0]:
+                prize = candidate
+                break
+            roll -= candidate[0]
+        _, coins, item, label = prize
+        unlocked = _json.loads(row["unlocked_items"] or "[]")
+        if item and item not in unlocked:
+            unlocked.append(item)
+        elif item:  # already owned: convert to coins, never a dud spin
+            coins += 50
+            label += " (already owned → +50 coins)"
+        conn.execute(
+            "UPDATE gamification SET coins = coins + ?, spins = spins + 1,"
+            " last_spin_date = ?, unlocked_items = ?, updated_at = ?"
+            " WHERE user_id = ?",
+            (coins, today, _json.dumps(unlocked), time.time(), user["id"]))
+        new_badges = _award_badges(conn, user["id"])
+        view = _game_view(conn, user["id"], body.tz_offset_minutes)
+        conn.commit()
+        return {"ok": True, "prize": {"label": label, "coins": coins,
+                                      "item": item},
+                "new_badges": new_badges, "game": view}
+    finally:
+        conn.close()
+
+
+class SpendIn(BaseModel):
+    item_id: str
+
+
+@router.post("/game/spend")
+def game_spend(body: SpendIn,
+               authorization: str | None = Header(default=None)):
+    user = _current_user(authorization)
+    item = SHOP_ITEMS.get(body.item_id)
+    if item is None:
+        raise HTTPException(404, "That item isn't in the coin shop.")
+    conn = _db()
+    try:
+        row = _game_row(conn, user["id"])
+        unlocked = _json.loads(row["unlocked_items"] or "[]")
+        if body.item_id in unlocked:
+            raise HTTPException(409, "You already own that.")
+        if row["coins"] < item["price"]:
+            raise HTTPException(
+                400, f"Not enough coins — {item['name']} costs "
+                     f"{item['price']}, you have {row['coins']}.")
+        unlocked.append(body.item_id)
+        conn.execute(
+            "UPDATE gamification SET coins = coins - ?,"
+            " unlocked_items = ?, updated_at = ? WHERE user_id = ?",
+            (item["price"], _json.dumps(unlocked), time.time(),
+             user["id"]))
+        new_badges = _award_badges(conn, user["id"])
+        view = _game_view(conn, user["id"])
+        conn.commit()
+        return {"ok": True, "unlocked": body.item_id,
+                "new_badges": new_badges, "game": view}
+    finally:
+        conn.close()
+
+
+# ------------------------------------------------------- message reactions
+REACTION_EMOJIS = ["❤️", "😂", "😮", "😢", "👍", "🔥", "🎉", "🙏"]
+
+
+def _reactions_for(conn: sqlite3.Connection, message_ids: list[int],
+                   me_id: int) -> dict[int, list[dict]]:
+    if not message_ids:
+        return {}
+    marks = ",".join("?" * len(message_ids))
+    rows = conn.execute(
+        f"""SELECT r.message_id, r.emoji, r.user_id, u.username
+            FROM message_reactions r JOIN users u ON u.id = r.user_id
+            WHERE r.message_id IN ({marks}) ORDER BY r.created_at""",
+        message_ids).fetchall()
+    out: dict[int, dict[str, dict]] = {}
+    for r in rows:
+        bucket = out.setdefault(r["message_id"], {})
+        entry = bucket.setdefault(r["emoji"], {
+            "emoji": r["emoji"], "count": 0, "users": [], "mine": False})
+        entry["count"] += 1
+        entry["users"].append({"id": r["user_id"],
+                               "username": r["username"]})
+        if r["user_id"] == me_id:
+            entry["mine"] = True
+    return {mid: list(b.values()) for mid, b in out.items()}
+
+
+class ReactionIn(BaseModel):
+    emoji: str = Field(max_length=8)
+
+
+def _reaction_message(conn, me_id: int, other_id: int, message_id: int):
+    _require_friends(conn, me_id, other_id)
+    row = conn.execute(
+        """SELECT * FROM messages WHERE id = ?
+           AND ((sender_id = ? AND recipient_id = ?)
+             OR (sender_id = ? AND recipient_id = ?))""",
+        (message_id, me_id, other_id, other_id, me_id)).fetchone()
+    if row is None or row["created_at"] <= time.time() - MESSAGE_TTL_SECONDS:
+        raise HTTPException(404, "Message not found (it may have "
+                                 "disappeared after 24 hours).")
+    return row
+
+
+@router.post("/chat/{other_id}/messages/{message_id}/reactions")
+def set_reaction(other_id: int, message_id: int, body: ReactionIn,
+                 authorization: str | None = Header(default=None)):
+    user = _current_user(authorization)
+    if body.emoji not in REACTION_EMOJIS:
+        raise HTTPException(400, "Pick a reaction from the picker.")
+    conn = _db()
+    try:
+        _reaction_message(conn, user["id"], other_id, message_id)
+        # One reaction per user per message: re-reacting changes it.
+        conn.execute(
+            "INSERT INTO message_reactions(message_id, user_id, emoji,"
+            " created_at) VALUES (?,?,?,?)"
+            " ON CONFLICT(message_id, user_id)"
+            " DO UPDATE SET emoji = excluded.emoji,"
+            " created_at = excluded.created_at",
+            (message_id, user["id"], body.emoji, time.time()))
+        conn.commit()
+        reactions = _reactions_for(conn, [message_id], user["id"])
+        return {"ok": True, "message_id": message_id,
+                "reactions": reactions.get(message_id, [])}
+    finally:
+        conn.close()
+
+
+@router.delete("/chat/{other_id}/messages/{message_id}/reactions")
+def remove_reaction(other_id: int, message_id: int,
+                    authorization: str | None = Header(default=None)):
+    user = _current_user(authorization)
+    conn = _db()
+    try:
+        _reaction_message(conn, user["id"], other_id, message_id)
+        conn.execute(
+            "DELETE FROM message_reactions WHERE message_id = ?"
+            " AND user_id = ?", (message_id, user["id"]))
+        conn.commit()
+        reactions = _reactions_for(conn, [message_id], user["id"])
+        return {"ok": True, "message_id": message_id,
+                "reactions": reactions.get(message_id, [])}
+    finally:
+        conn.close()
+
+
+# ------------------------------------------------- anonymous question box
+# Opt-in per profile. The asker is anonymous TO THE OWNER (never shown),
+# but their account id is stored server-side so abuse can be reported,
+# blocked and reviewed — the UI and rules say this plainly. Questions
+# pass the same moderation filter as chat before they are stored.
+ANON_ASK_PER_OWNER_DAY = 5
+ANON_ASK_PER_DAY = 20
+
+
+def _question_view(row, owner_view: bool = False) -> dict:
+    out = {
+        "id": row["id"], "question": row["question"],
+        "answer": row["answer"], "status": row["status"],
+        "created_at": row["created_at"],
+        "answered_at": row["answered_at"],
+        "asker": "Anonymous",  # identity is never exposed
+    }
+    if owner_view:
+        out["reported"] = bool(_col(row, "reported", 0))
+    return out
+
+
+class QuestionIn(BaseModel):
+    question: str = Field(max_length=500)
+
+
+@router.post("/questions/{owner_id}")
+def ask_question(owner_id: int, body: QuestionIn,
+                 authorization: str | None = Header(default=None)):
+    user = _current_user(authorization)
+    if owner_id == user["id"]:
+        raise HTTPException(400, "You can't ask yourself anonymously.")
+    text = body.question.strip()
+    if len(text) < 3:
+        raise HTTPException(400, "Please write a question first.")
+    if _looks_like_attachment(text):
+        raise HTTPException(400, ATTACHMENT_MESSAGE)
+    conn = _db()
+    try:
+        owner = conn.execute("SELECT * FROM users WHERE id = ?",
+                             (owner_id,)).fetchone()
+        if owner is None:
+            raise HTTPException(404, "User not found.")
+        if not _col(owner, "anon_questions_open", 0):
+            raise HTTPException(
+                403, "This person hasn't opened their anonymous "
+                     "question box.")
+        if _is_blocked_either(conn, user["id"], owner_id):
+            raise HTTPException(403, "Questions are unavailable here.")
+        now = time.time()
+        if user["muted_until"] > now:
+            raise HTTPException(
+                403, "Questions are paused on your account after "
+                     "repeated blocked messages.")
+        category = moderate(text)
+        if category is not None:
+            conn.execute(
+                "INSERT INTO moderation_log(user_id, category, created_at)"
+                " VALUES (?,?,?)", (user["id"], category, now))
+            conn.commit()
+            raise HTTPException(
+                403, "That question was blocked and not sent — no "
+                     "offensive content, phone numbers, emails, bank/OTP "
+                     "or ID details, or illegal activity. Please keep it "
+                     "kind.")
+        day_ago = now - 86400
+        per_owner = conn.execute(
+            "SELECT COUNT(*) c FROM anon_questions WHERE asker_id = ?"
+            " AND owner_id = ? AND created_at > ?",
+            (user["id"], owner_id, day_ago)).fetchone()["c"]
+        per_day = conn.execute(
+            "SELECT COUNT(*) c FROM anon_questions WHERE asker_id = ?"
+            " AND created_at > ?", (user["id"], day_ago)).fetchone()["c"]
+        if per_owner >= ANON_ASK_PER_OWNER_DAY or per_day >= ANON_ASK_PER_DAY:
+            raise HTTPException(
+                429, "Question limit reached for today — please try "
+                     "again tomorrow.")
+        cur = conn.execute(
+            "INSERT INTO anon_questions(owner_id, asker_id, question,"
+            " status, created_at) VALUES (?,?,?,'pending',?)",
+            (owner_id, user["id"], text, now))
+        conn.commit()
+        return {"ok": True, "question_id": cur.lastrowid,
+                "message": "Sent anonymously. They'll see the question, "
+                           "never your name."}
+    finally:
+        conn.close()
+
+
+@router.get("/questions/me")
+def my_questions(authorization: str | None = Header(default=None)):
+    user = _current_user(authorization)
+    conn = _db()
+    try:
+        rows = conn.execute(
+            "SELECT * FROM anon_questions WHERE owner_id = ?"
+            " AND status != 'deleted' ORDER BY created_at DESC LIMIT 100",
+            (user["id"],)).fetchall()
+        return {"ok": True,
+                "anon_questions_open": bool(
+                    _col(user, "anon_questions_open", 0)),
+                "questions": [_question_view(r, owner_view=True)
+                              for r in rows],
+                "note": ("Askers are anonymous to you. Their account is "
+                         "stored server-side only so abuse can be "
+                         "reported/blocked and reviewed.")}
+    finally:
+        conn.close()
+
+
+@router.get("/questions/user/{owner_id}")
+def public_questions(owner_id: int,
+                     authorization: str | None = Header(default=None)):
+    user = _current_user(authorization)
+    conn = _db()
+    try:
+        owner = conn.execute("SELECT * FROM users WHERE id = ?",
+                             (owner_id,)).fetchone()
+        if owner is None:
+            raise HTTPException(404, "User not found.")
+        rows = conn.execute(
+            "SELECT * FROM anon_questions WHERE owner_id = ?"
+            " AND status = 'answered' ORDER BY answered_at DESC LIMIT 50",
+            (owner_id,)).fetchall()
+        return {"ok": True, "owner": _public_user(owner),
+                "anon_questions_open": bool(
+                    _col(owner, "anon_questions_open", 0)),
+                "questions": [_question_view(r) for r in rows]}
+    finally:
+        conn.close()
+
+
+def _own_question(conn, qid: int, owner_id: int):
+    row = conn.execute(
+        "SELECT * FROM anon_questions WHERE id = ? AND owner_id = ?"
+        " AND status != 'deleted'", (qid, owner_id)).fetchone()
+    if row is None:
+        raise HTTPException(404, "Question not found.")
+    return row
+
+
+class AnswerIn(BaseModel):
+    answer: str = Field(max_length=1000)
+
+
+@router.post("/questions/{qid}/answer")
+def answer_question(qid: int, body: AnswerIn,
+                    authorization: str | None = Header(default=None)):
+    user = _current_user(authorization)
+    text = body.answer.strip()
+    if len(text) < 1:
+        raise HTTPException(400, "Please write an answer first.")
+    if _looks_like_attachment(text):
+        raise HTTPException(400, ATTACHMENT_MESSAGE)
+    conn = _db()
+    try:
+        _own_question(conn, qid, user["id"])
+        if moderate(text) is not None:
+            raise HTTPException(
+                403, "That answer was blocked — no offensive content or "
+                     "personal/financial/ID details in public answers.")
+        now = time.time()
+        conn.execute(
+            "UPDATE anon_questions SET answer = ?, status = 'answered',"
+            " answered_at = ? WHERE id = ?", (text, now, qid))
+        new_badges = _award_badges(conn, user["id"])
+        row = conn.execute("SELECT * FROM anon_questions WHERE id = ?",
+                           (qid,)).fetchone()
+        conn.commit()
+        return {"ok": True, "question": _question_view(row, True),
+                "new_badges": new_badges}
+    finally:
+        conn.close()
+
+
+@router.delete("/questions/{qid}")
+def delete_question(qid: int,
+                    authorization: str | None = Header(default=None)):
+    user = _current_user(authorization)
+    conn = _db()
+    try:
+        _own_question(conn, qid, user["id"])
+        conn.execute(
+            "UPDATE anon_questions SET status = 'deleted',"
+            " question = '', answer = NULL WHERE id = ?", (qid,))
+        conn.commit()
+        return {"ok": True, "message": "Question deleted."}
+    finally:
+        conn.close()
+
+
+@router.post("/questions/{qid}/report")
+def report_question(qid: int,
+                    authorization: str | None = Header(default=None)):
+    user = _current_user(authorization)
+    conn = _db()
+    try:
+        row = _own_question(conn, qid, user["id"])
+        conn.execute(
+            "UPDATE anon_questions SET reported = 1 WHERE id = ?", (qid,))
+        conn.execute(
+            "INSERT INTO reports(reporter_id, reported_id, message_id,"
+            " reason, created_at) VALUES (?,?,NULL,?,?)",
+            (user["id"], row["asker_id"],
+             "Anonymous question reported by profile owner.",
+             time.time()))
+        conn.commit()
+        return {"ok": True,
+                "message": "Thanks — reported for review. The asker "
+                           "stays anonymous to you; you can also block "
+                           "them from this question."}
+    finally:
+        conn.close()
+
+
+@router.post("/questions/{qid}/block-asker")
+def block_asker(qid: int,
+                authorization: str | None = Header(default=None)):
+    user = _current_user(authorization)
+    conn = _db()
+    try:
+        row = _own_question(conn, qid, user["id"])
+        conn.execute(
+            "INSERT OR IGNORE INTO blocks(blocker_id, blocked_id,"
+            " created_at) VALUES (?,?,?)",
+            (user["id"], row["asker_id"], time.time()))
+        low, high = _pair(user["id"], row["asker_id"])
+        conn.execute(
+            "DELETE FROM friendships WHERE user_low = ? AND user_high = ?",
+            (low, high))
+        conn.commit()
+        _end_calls_between(user["id"], row["asker_id"])
+        _end_listen_between(user["id"], row["asker_id"])
+        return {"ok": True,
+                "message": "Asker blocked. They can't ask, message or "
+                           "call you again, and you still won't see who "
+                           "they are."}
+    finally:
+        conn.close()
+
+
+# -------------------------------------------------------- listen together
+# Friends-only synced listening to built-in ORIGINAL generated tracks
+# (WebAudio loops composed in the browser — no copyrighted music, no
+# external links, nothing uploaded). The host controls play/pause/track;
+# state syncs by polling server timestamps so both sides hear roughly
+# the same position. Sessions are in-memory only, like call signaling.
+LISTEN_TRACKS = [
+    {"id": "lofi-rain", "title": "Lo-fi Rain", "mood": "chill",
+     "emoji": "🌧️", "bpm": 72},
+    {"id": "sunset-piano", "title": "Sunset Piano", "mood": "calm",
+     "emoji": "🌇", "bpm": 64},
+    {"id": "chai-groove", "title": "Chai Groove", "mood": "happy",
+     "emoji": "☕", "bpm": 92},
+    {"id": "midnight-drive", "title": "Midnight Drive", "mood": "focus",
+     "emoji": "🌙", "bpm": 84},
+    {"id": "monsoon-jazz", "title": "Monsoon Jazz", "mood": "jazzy",
+     "emoji": "🎷", "bpm": 78},
+    {"id": "morning-raga", "title": "Morning Raga", "mood": "fresh",
+     "emoji": "🌅", "bpm": 68},
+]
+_LISTEN_TRACK_IDS = {t["id"] for t in LISTEN_TRACKS}
+LISTEN_INVITE_SECONDS = 120
+_listen: dict[str, dict] = {}
+_listen_lock = threading.Lock()
+
+
+def _listen_gc(now: float | None = None) -> None:
+    now = time.time() if now is None else now
+    for sid in list(_listen):
+        s = _listen[sid]
+        if s["status"] == "invited" and now >= s["expires_at"]:
+            s["status"] = "expired"
+            s["ended_at"] = now
+        if s["status"] in ("ended", "expired", "declined") and \
+                s.get("ended_at") and now - s["ended_at"] > 120:
+            del _listen[sid]
+
+
+def _end_listen_between(a: int, b: int) -> None:
+    now = time.time()
+    with _listen_lock:
+        _listen_gc(now)
+        for s in _listen.values():
+            if {s["host_id"], s["guest_id"]} == {a, b} and \
+                    s["status"] in ("invited", "active"):
+                s["status"] = "ended"
+                s["playing"] = False
+                s["ended_at"] = now
+
+
+def _purge_user_listen(user_id: int) -> None:
+    with _listen_lock:
+        for sid in [k for k, s in _listen.items()
+                    if user_id in (s["host_id"], s["guest_id"])]:
+            del _listen[sid]
+
+
+def _listen_view(s: dict, me_id: int) -> dict:
+    now = time.time()
+    position = s["position"]
+    if s["playing"] and s["status"] == "active":
+        position += max(0.0, now - s["updated_at"])
+    return {
+        "id": s["id"], "status": s["status"],
+        "host_id": s["host_id"], "guest_id": s["guest_id"],
+        "i_am_host": s["host_id"] == me_id,
+        "track_id": s["track_id"], "playing": s["playing"],
+        "position": round(position, 2), "server_now": now,
+        "updated_at": s["updated_at"],
+        "tracks": LISTEN_TRACKS,
+    }
+
+
+def _listen_session(sid: str, user_id: int) -> dict:
+    with _listen_lock:
+        _listen_gc()
+        s = _listen.get(sid)
+        if s is None or user_id not in (s["host_id"], s["guest_id"]):
+            raise HTTPException(404, "Listening session not found.")
+        return s
+
+
+@router.get("/listen/tracks")
+def listen_tracks(authorization: str | None = Header(default=None)):
+    _current_user(authorization)
+    return {"ok": True, "tracks": LISTEN_TRACKS,
+            "note": ("Original Wersely generated tracks only — no "
+                     "copyrighted music and no external links.")}
+
+
+class ListenStartIn(BaseModel):
+    track_id: str = "lofi-rain"
+
+
+@router.post("/listen/{other_id}")
+def start_listen(other_id: int, body: ListenStartIn,
+                 authorization: str | None = Header(default=None)):
+    user = _current_user(authorization)
+    if other_id == user["id"]:
+        raise HTTPException(400, "Pick a friend to listen with.")
+    if body.track_id not in _LISTEN_TRACK_IDS:
+        raise HTTPException(400, "Pick a track from the Wersely list.")
+    conn = _db()
+    try:
+        _require_friends(conn, user["id"], other_id)
+    finally:
+        conn.close()
+    now = time.time()
+    with _listen_lock:
+        _listen_gc(now)
+        for s in _listen.values():
+            if s["status"] in ("invited", "active") and \
+                    user["id"] in (s["host_id"], s["guest_id"]):
+                raise HTTPException(
+                    409, "You're already in a listening session.")
+        sid = secrets.token_urlsafe(12)
+        _listen[sid] = {
+            "id": sid, "host_id": user["id"], "guest_id": other_id,
+            "track_id": body.track_id, "playing": False, "position": 0.0,
+            "status": "invited", "created_at": now, "updated_at": now,
+            "expires_at": now + LISTEN_INVITE_SECONDS, "ended_at": None,
+        }
+        return {"ok": True, "session": _listen_view(_listen[sid],
+                                                    user["id"])}
+
+
+@router.get("/listen/incoming")
+def incoming_listen(authorization: str | None = Header(default=None)):
+    user = _current_user(authorization)
+    conn = _db()
+    try:
+        with _listen_lock:
+            _listen_gc()
+            invites = [dict(s) for s in _listen.values()
+                       if s["guest_id"] == user["id"]
+                       and s["status"] == "invited"]
+        out = []
+        for s in invites:
+            if _is_blocked_either(conn, user["id"], s["host_id"]):
+                continue
+            host = conn.execute("SELECT * FROM users WHERE id = ?",
+                                (s["host_id"],)).fetchone()
+            if host is None:
+                continue
+            view = _listen_view(s, user["id"])
+            view["host"] = _public_user(host, "friends")
+            out.append(view)
+        return {"ok": True, "invites": out}
+    finally:
+        conn.close()
+
+
+@router.get("/listen/{sid}")
+def listen_status(sid: str,
+                  authorization: str | None = Header(default=None)):
+    user = _current_user(authorization)
+    s = _listen_session(sid, user["id"])
+    return {"ok": True, "session": _listen_view(s, user["id"])}
+
+
+@router.post("/listen/{sid}/join")
+def join_listen(sid: str,
+                authorization: str | None = Header(default=None)):
+    user = _current_user(authorization)
+    s = _listen_session(sid, user["id"])
+    if s["guest_id"] != user["id"]:
+        raise HTTPException(403, "Only the invited friend can join.")
+    if s["status"] == "expired":
+        raise HTTPException(410, "That invite expired — ask them to "
+                                 "start again.")
+    if s["status"] != "invited":
+        raise HTTPException(409, "That session is no longer open.")
+    conn = _db()
+    try:
+        _require_friends(conn, user["id"], s["host_id"])
+    finally:
+        conn.close()
+    now = time.time()
+    with _listen_lock:
+        s["status"] = "active"
+        s["playing"] = True
+        s["position"] = 0.0
+        s["updated_at"] = now
+    return {"ok": True, "session": _listen_view(s, user["id"])}
+
+
+@router.post("/listen/{sid}/decline")
+def decline_listen(sid: str,
+                   authorization: str | None = Header(default=None)):
+    user = _current_user(authorization)
+    s = _listen_session(sid, user["id"])
+    if s["guest_id"] != user["id"]:
+        raise HTTPException(403, "Only the invited friend can decline.")
+    with _listen_lock:
+        if s["status"] == "invited":
+            s["status"] = "declined"
+            s["playing"] = False
+            s["ended_at"] = time.time()
+    return {"ok": True, "session": _listen_view(s, user["id"])}
+
+
+@router.post("/listen/{sid}/leave")
+def leave_listen(sid: str,
+                 authorization: str | None = Header(default=None)):
+    user = _current_user(authorization)
+    s = _listen_session(sid, user["id"])
+    with _listen_lock:
+        if s["status"] in ("invited", "active"):
+            s["status"] = "ended"
+            s["playing"] = False
+            s["ended_at"] = time.time()
+    return {"ok": True, "session": _listen_view(s, user["id"])}
+
+
+class ListenControlIn(BaseModel):
+    action: str  # play | pause | track | seek
+    track_id: str | None = None
+    position: float | None = None
+
+
+@router.post("/listen/{sid}/control")
+def control_listen(sid: str, body: ListenControlIn,
+                   authorization: str | None = Header(default=None)):
+    user = _current_user(authorization)
+    s = _listen_session(sid, user["id"])
+    if s["host_id"] != user["id"]:
+        raise HTTPException(
+            403, "Only the host controls playback. You can leave anytime.")
+    if s["status"] != "active":
+        raise HTTPException(409, "Session isn't active yet.")
+    now = time.time()
+    with _listen_lock:
+        # Freeze current position before applying the change.
+        if s["playing"]:
+            s["position"] += max(0.0, now - s["updated_at"])
+        if body.action == "play":
+            s["playing"] = True
+        elif body.action == "pause":
+            s["playing"] = False
+        elif body.action == "track":
+            if body.track_id not in _LISTEN_TRACK_IDS:
+                raise HTTPException(400, "Pick a track from the list.")
+            s["track_id"] = body.track_id
+            s["position"] = 0.0
+            s["playing"] = True
+        elif body.action == "seek":
+            s["position"] = max(0.0, min(3600.0, body.position or 0.0))
+        else:
+            raise HTTPException(400, "Unknown playback action.")
+        s["updated_at"] = now
+    return {"ok": True, "session": _listen_view(s, user["id"])}
+
+
+# --------------------------------------------------------- daily puzzle
+# Bank of 1000 original hard questions generated programmatically from
+# templated math/logic/sequence/pattern generators (answers computed,
+# never copied from any quiz source). One puzzle per day, deterministic
+# by date; answer once per day, checked on the server, timed from first
+# fetch. Correct answers earn coins and count toward the daily streak.
+_PUZZLE_BANK: list[dict] | None = None
+
+
+def _puzzle_bank() -> list[dict]:
+    global _PUZZLE_BANK
+    if _PUZZLE_BANK is not None:
+        return _PUZZLE_BANK
+    bank: list[dict] = []
+
+    def add(category, question, answer, choices=None):
+        bank.append({"id": len(bank), "category": category,
+                     "question": question, "answer": str(answer),
+                     "choices": choices})
+
+    def mcq(category, question, answer, wrongs):
+        opts = sorted({str(answer), *[str(w) for w in wrongs]},
+                      key=lambda x: (len(x), x))
+        add(category, question, answer, opts[:4] if str(answer) in opts[:4]
+            else [str(answer)] + opts[:3])
+
+    # 1) Two-step arithmetic (hard, no calculator vibes)
+    for i in range(120):
+        a, b, c = 37 + i * 3, 14 + (i % 29), 6 + (i % 17)
+        ans = a * b - c * c + i
+        mcq("Math", f"What is {a} × {b} − {c}² + {i}?", ans,
+            [ans + 10, ans - 7, ans + b])
+    # 2) Sequences: quadratic
+    for i in range(100):
+        a, d, e = 2 + i % 9, 3 + i % 7, 2 + i % 5
+        seq = [a + d * n + e * n * n for n in range(5)]
+        nxt = a + d * 5 + e * 25
+        mcq("Sequence", "What comes next? " + ", ".join(map(str, seq))
+            + ", ?", nxt, [nxt + e, nxt - d, nxt + 2 * e + d])
+    # 3) Percentages / ratios
+    for i in range(100):
+        base = 200 + i * 40
+        pct = 5 + (i % 12) * 5
+        ans = base * pct // 100
+        mcq("Math", f"{pct}% of {base} is what number?", ans,
+            [ans + base // 20, ans - 10, ans * 2])
+    # 4) Prime / divisibility logic
+    def is_prime(n):
+        return n > 1 and all(n % k for k in range(2, int(n ** .5) + 1))
+    primes = [n for n in range(2, 700) if is_prime(n)]
+    for i in range(80):
+        idx = 5 + i
+        mcq("Logic", f"What is the {idx + 1}th prime number?",
+            primes[idx], [primes[idx + 1], primes[idx - 1],
+                          primes[idx] + 2])
+    # 5) Letter patterns (original)
+    for i in range(80):
+        start = i % 26
+        step = 2 + (i // 26)
+        letters = [chr(65 + (start + step * n) % 26) for n in range(5)]
+        nxt = chr(65 + (start + step * 5) % 26)
+        others = [chr(65 + (start + step * 5 + d) % 26) for d in (1, 2, 25)]
+        mcq("Pattern", "What letter comes next? " + ", ".join(letters)
+            + ", ?", nxt, others)
+    # 6) Speed / work problems
+    for i in range(80):
+        dist = 60 + i * 15
+        hours = 2 + i % 6
+        ans = dist // hours if dist % hours == 0 else round(dist / hours, 1)
+        mcq("Math", f"A train covers {dist} km in {hours} hours at a "
+            "steady speed. What is its speed in km/h?", ans,
+            [float(ans) + 5, float(ans) - 5, float(ans) + 12])
+    # 7) Powers & roots
+    for i in range(80):
+        n = 6 + i
+        mcq("Math", f"What is {n}² + {n + 1}²?", n * n + (n + 1) ** 2,
+            [2 * n * n, (2 * n + 1) ** 2 // 2, n * n + n + 1])
+    # 8) Logic: odd one out (multiples)
+    for i in range(80):
+        base = 3 + i % 9
+        off = i // 9
+        nums = [base * (k + 2 + off) for k in range(3)] + \
+            [base * (7 + off) + 1]
+        mcq("Logic", "Which number is NOT a multiple of "
+            f"{base}? " + ", ".join(map(str, nums)), nums[-1], nums[:3])
+    # 9) Calendar reasoning
+    days = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday",
+            "Saturday", "Sunday"]
+    for i in range(80):
+        start = i % 7
+        jump = 10 + i * 3
+        ans = days[(start + jump) % 7]
+        mcq("Logic", f"If today is {days[start]}, what day will it be "
+            f"in {jump} days?", ans,
+            [days[(start + jump + d) % 7] for d in (1, 2, 6)])
+    # 10) Digit puzzles
+    for i in range(100):
+        n = 123 + i * 37
+        digits = [int(ch) for ch in str(n)]
+        ans = sum(digits) * len(digits)
+        mcq("Pattern", f"Take the number {n}. Add its digits, then "
+            "multiply by how many digits it has. What do you get?", ans,
+            [ans + len(digits), sum(digits), ans - sum(digits)])
+    # 11) Geometry
+    for i in range(50):
+        r = 3 + i
+        mcq("Math", f"A circle has radius {r}. Using π ≈ 3.14, what is "
+            "its area (approx)?", round(3.14 * r * r, 2),
+            [round(2 * 3.14 * r, 2), round(3.14 * r * r, 2) + 10,
+             r * r])
+    # 12) Word logic: vowels
+    words = ["banana", "computer", "elephant", "mountain", "river",
+             "keyboard", "sunshine", "puzzle", "garden", "window",
+             "library", "festival", "journey", "diamond", "harbour"]
+    for i in range(50):
+        w = (words[i % len(words)] + words[(i // len(words)) % len(words)]
+             + words[(i * 3 + 1) % len(words)])
+        ans = sum(1 for ch in w if ch in "aeiou")
+        mcq("Pattern", f"How many vowels are in “{w}”? "
+            "(a, e, i, o, u)", ans, [ans + 1, ans - 1, ans + 2])
+
+    assert len(bank) == 1000, len(bank)
+    _PUZZLE_BANK = bank
+    return bank
+
+
+def _puzzle_for_day(day: str) -> dict:
+    ordinal = _dt.date.fromisoformat(day).toordinal()
+    return _puzzle_bank()[(ordinal * 37 + 11) % 1000]
+
+
+@router.get("/puzzle/today")
+def puzzle_today(tz_offset_minutes: int = 0,
+                 authorization: str | None = Header(default=None)):
+    user = _current_user(authorization)
+    day = _local_day(tz_offset_minutes)
+    puzzle = _puzzle_for_day(day)
+    conn = _db()
+    try:
+        row = conn.execute(
+            "SELECT * FROM puzzle_attempts WHERE user_id = ? AND day = ?",
+            (user["id"], day)).fetchone()
+        now = time.time()
+        if row is None:
+            conn.execute(
+                "INSERT INTO puzzle_attempts(user_id, day, puzzle_id,"
+                " started_at) VALUES (?,?,?,?)",
+                (user["id"], day, puzzle["id"], now))
+            conn.commit()
+            row = conn.execute(
+                "SELECT * FROM puzzle_attempts WHERE user_id = ?"
+                " AND day = ?", (user["id"], day)).fetchone()
+        return {"ok": True, "day": day,
+                "puzzle": {"id": puzzle["id"],
+                           "category": puzzle["category"],
+                           "question": puzzle["question"],
+                           "choices": puzzle["choices"]},
+                "attempted": row["answered_at"] is not None,
+                "correct": bool(row["correct"])
+                if row["answered_at"] else None,
+                "points": row["points"],
+                "elapsed_seconds": row["elapsed_seconds"],
+                "bank_size": 1000,
+                "note": ("One hard puzzle a day, same for everyone. "
+                         "Timer starts when you open it; answer once.")}
+    finally:
+        conn.close()
+
+
+class PuzzleAnswerIn(BaseModel):
+    answer: str = Field(max_length=100)
+    tz_offset_minutes: int = 0
+
+
+@router.post("/puzzle/answer")
+def puzzle_answer(body: PuzzleAnswerIn,
+                  authorization: str | None = Header(default=None)):
+    user = _current_user(authorization)
+    day = _local_day(body.tz_offset_minutes)
+    puzzle = _puzzle_for_day(day)
+    conn = _db()
+    try:
+        row = conn.execute(
+            "SELECT * FROM puzzle_attempts WHERE user_id = ? AND day = ?",
+            (user["id"], day)).fetchone()
+        if row is None:
+            raise HTTPException(400, "Open today's puzzle first.")
+        if row["answered_at"] is not None:
+            raise HTTPException(
+                409, "You already answered today's puzzle — new one "
+                     "tomorrow!")
+        now = time.time()
+        elapsed = max(1, int(now - row["started_at"]))
+        correct = body.answer.strip().lower() == puzzle["answer"].lower()
+        points = 0
+        coins = 0
+        if correct:
+            points = max(10, 100 - min(90, elapsed // 2))
+            coins = 20 + (10 if elapsed <= 60 else 0)
+        conn.execute(
+            "UPDATE puzzle_attempts SET correct = ?, elapsed_seconds = ?,"
+            " points = ?, answered_at = ? WHERE user_id = ? AND day = ?",
+            (int(correct), elapsed, points, now, user["id"], day))
+        # Streak integration: answering counts as today's activity.
+        grow = _game_row(conn, user["id"])
+        streak = grow["streak_days"]
+        if grow["last_active_date"] != day:
+            yesterday = (_dt.date.fromisoformat(day)
+                         - _dt.timedelta(days=1)).isoformat()
+            streak = streak + 1 if grow["last_active_date"] == yesterday \
+                else 1
+        conn.execute(
+            "UPDATE gamification SET coins = coins + ?, streak_days = ?,"
+            " last_active_date = ?, updated_at = ? WHERE user_id = ?",
+            (coins, streak, day, now, user["id"]))
+        new_badges = _award_badges(conn, user["id"])
+        view = _game_view(conn, user["id"], body.tz_offset_minutes)
+        conn.commit()
+        return {"ok": True, "correct": correct,
+                "correct_answer": puzzle["answer"], "points": points,
+                "coins_earned": coins, "elapsed_seconds": elapsed,
+                "new_badges": new_badges, "game": view}
+    finally:
+        conn.close()
+
+
+@router.get("/puzzle/leaderboard")
+def puzzle_leaderboard(tz_offset_minutes: int = 0,
+                       authorization: str | None = Header(default=None)):
+    _current_user(authorization)
+    day = _local_day(tz_offset_minutes)
+    conn = _db()
+    try:
+        daily = conn.execute(
+            """SELECT u.username, u.dp_sticker, p.points,
+                      p.elapsed_seconds, p.correct
+               FROM puzzle_attempts p JOIN users u ON u.id = p.user_id
+               WHERE p.day = ? AND p.answered_at IS NOT NULL
+               ORDER BY p.correct DESC, p.points DESC,
+                        p.elapsed_seconds ASC LIMIT 20""",
+            (day,)).fetchall()
+        all_time = conn.execute(
+            """SELECT u.username, u.dp_sticker,
+                      SUM(p.points) AS points, COUNT(*) AS played,
+                      SUM(p.correct) AS solved
+               FROM puzzle_attempts p JOIN users u ON u.id = p.user_id
+               WHERE p.answered_at IS NOT NULL
+               GROUP BY p.user_id ORDER BY points DESC LIMIT 20""",
+        ).fetchall()
+        return {"ok": True, "day": day,
+                "daily": [dict(r) for r in daily],
+                "all_time": [dict(r) for r in all_time]}
+    finally:
+        conn.close()
+
+
+# ------------------------------------------------------ daily compliments
+# Anonymous compliment to a friend: original bank or custom filtered
+# text, one per friend per day. Receiver sees the compliment, never the
+# sender; sender id is stored server-side for abuse handling only.
+COMPLIMENT_BANK = [
+    "You make ordinary days feel lighter. 🌤️",
+    "Your kindness is quieter than you think — and stronger.",
+    "Talking to you is the best part of some days.",
+    "You have a rare gift: people feel heard around you.",
+    "Your smile should be illegal levels of contagious. 😊",
+    "You work harder than anyone notices. It shows.",
+    "The world is genuinely better with you in it.",
+    "You turn small moments into good memories.",
+    "Your courage inspires people you don't even know.",
+    "You are someone's reason to keep going. Remember that.",
+    "Your laugh could fix a bad Monday.",
+    "You think deeply and care honestly. Rare combo.",
+    "Every team needs a person like you.",
+    "You make people feel like they belong.",
+    "Your patience is a superpower.",
+    "You are growing into someone amazing — keep going.",
+    "Your ideas always add colour to the room. 🎨",
+    "You deserve the same kindness you give everyone.",
+    "Being your friend is an upgrade to life.",
+    "You handle hard days with so much grace.",
+    "Your energy is sunshine with better timing. ☀️",
+    "You notice things others miss — that's wisdom.",
+    "Someone out there is grateful you exist. It's me.",
+    "You make hard work look graceful.",
+    "Your honesty is refreshing in this world.",
+    "You are proof that good people still exist.",
+    "Keep shining — it's working. ✨",
+    "Your presence calms people down.",
+    "You have main-character energy, in the best way.",
+    "Thank you for being exactly you.",
+]
+
+
+@router.get("/compliments/bank")
+def compliment_bank(authorization: str | None = Header(default=None)):
+    _current_user(authorization)
+    return {"ok": True, "compliments": COMPLIMENT_BANK}
+
+
+@router.post("/compliments/seen")
+def compliments_seen(authorization: str | None = Header(default=None)):
+    user = _current_user(authorization)
+    conn = _db()
+    try:
+        conn.execute(
+            "UPDATE compliments SET seen_at = ? WHERE receiver_id = ?"
+            " AND seen_at IS NULL", (time.time(), user["id"]))
+        conn.commit()
+        return {"ok": True}
+    finally:
+        conn.close()
+
+
+
+class ComplimentIn(BaseModel):
+    bank_index: int | None = None
+    custom: str | None = Field(default=None, max_length=200)
+    tz_offset_minutes: int = 0
+
+
+@router.post("/compliments/{friend_id}")
+def send_compliment(friend_id: int, body: ComplimentIn,
+                    authorization: str | None = Header(default=None)):
+    user = _current_user(authorization)
+    if friend_id == user["id"]:
+        raise HTTPException(400, "Pick a friend to compliment.")
+    if (body.bank_index is None) == (not (body.custom or "").strip()):
+        raise HTTPException(
+            400, "Pick a compliment from the list or write your own.")
+    if body.bank_index is not None:
+        if not 0 <= body.bank_index < len(COMPLIMENT_BANK):
+            raise HTTPException(400, "Pick a compliment from the list.")
+        text = COMPLIMENT_BANK[body.bank_index]
+    else:
+        text = body.custom.strip()
+        if _looks_like_attachment(text) or moderate(text) is not None:
+            raise HTTPException(
+                403, "That compliment was blocked — keep it kind, with "
+                     "no phone numbers, emails, bank/OTP/ID details or "
+                     "offensive content.")
+    day = _local_day(body.tz_offset_minutes)
+    conn = _db()
+    try:
+        _require_friends(conn, user["id"], friend_id)
+        try:
+            conn.execute(
+                "INSERT INTO compliments(sender_id, receiver_id, text,"
+                " day, created_at) VALUES (?,?,?,?,?)",
+                (user["id"], friend_id, text, day, time.time()))
+        except sqlite3.IntegrityError:
+            raise HTTPException(
+                409, "You already sent them a compliment today — "
+                     "another tomorrow! 💌")
+        conn.commit()
+        return {"ok": True,
+                "message": "Compliment sent anonymously 💌 They'll see "
+                           "the words, never your name."}
+    finally:
+        conn.close()
+
+
+@router.get("/compliments/incoming")
+def incoming_compliments(authorization: str | None = Header(default=None)):
+    user = _current_user(authorization)
+    conn = _db()
+    try:
+        rows = conn.execute(
+            "SELECT id, text, created_at FROM compliments"
+            " WHERE receiver_id = ? AND seen_at IS NULL"
+            " ORDER BY created_at DESC LIMIT 20",
+            (user["id"],)).fetchall()
+        recent = conn.execute(
+            "SELECT id, text, created_at FROM compliments"
+            " WHERE receiver_id = ? ORDER BY created_at DESC LIMIT 20",
+            (user["id"],)).fetchall()
+        return {"ok": True,
+                "unseen": [dict(r) for r in rows],
+                "recent": [dict(r) for r in recent],
+                "note": ("Compliments are anonymous to you; the sender "
+                         "is stored server-side only for abuse "
+                         "handling.")}
+    finally:
+        conn.close()
+
+
+# -------------------------------------------------------- team workspace
+# Create a team, invite by username, roles owner/admin/member, member
+# list, team activity (member tool/merge totals), announcements board.
+# NO shared document storage: PDFs are never stored or shared in teams —
+# the UI and rules state this plainly.
+TEAM_MAX_MEMBERS = 50
+
+
+def _team_role(conn, team_id: int, user_id: int) -> str | None:
+    row = conn.execute(
+        "SELECT role FROM team_members WHERE team_id = ? AND user_id = ?"
+        " AND status = 'active'", (team_id, user_id)).fetchone()
+    return row["role"] if row else None
+
+
+def _team_or_404(conn, team_id: int):
+    team = conn.execute("SELECT * FROM teams WHERE id = ?",
+                        (team_id,)).fetchone()
+    if team is None:
+        raise HTTPException(404, "Team not found.")
+    return team
+
+
+def _require_team_member(conn, team_id: int, user_id: int) -> str:
+    _team_or_404(conn, team_id)
+    role = _team_role(conn, team_id, user_id)
+    if role is None:
+        raise HTTPException(403, "You're not a member of this team.")
+    return role
+
+
+def _team_view(conn, team, me_id: int) -> dict:
+    members = conn.execute(
+        """SELECT u.id, u.username, u.dp_sticker, m.role, m.status,
+                  COALESCE(g.total_merges, 0) AS merges,
+                  COALESCE(g.total_tools, 0) AS tools,
+                  COALESCE(g.streak_days, 0) AS streak_days
+           FROM team_members m JOIN users u ON u.id = m.user_id
+           LEFT JOIN gamification g ON g.user_id = u.id
+           WHERE m.team_id = ? ORDER BY
+             CASE m.role WHEN 'owner' THEN 0 WHEN 'admin' THEN 1
+             ELSE 2 END, u.username""",
+        (team["id"],)).fetchall()
+    active = [dict(m) for m in members if m["status"] == "active"]
+    invited = [dict(m) for m in members if m["status"] == "invited"]
+    announcements = conn.execute(
+        """SELECT a.id, a.text, a.created_at, u.username AS author
+           FROM team_announcements a JOIN users u ON u.id = a.author_id
+           WHERE a.team_id = ? ORDER BY a.created_at DESC LIMIT 30""",
+        (team["id"],)).fetchall()
+    events = conn.execute(
+        """SELECT e.kind, e.detail, e.created_at, u.username AS actor
+           FROM team_events e JOIN users u ON u.id = e.actor_id
+           WHERE e.team_id = ? ORDER BY e.created_at DESC LIMIT 30""",
+        (team["id"],)).fetchall()
+    return {
+        "id": team["id"], "name": team["name"],
+        "owner_id": team["owner_id"], "created_at": team["created_at"],
+        "my_role": _team_role(conn, team["id"], me_id),
+        "members": active, "invited": invited,
+        "activity": {
+            "total_merges": sum(m["merges"] for m in active),
+            "total_tools": sum(m["tools"] for m in active),
+            "member_count": len(active),
+        },
+        "announcements": [dict(a) for a in announcements],
+        "events": [dict(e) for e in events],
+        "note": ("Teams share announcements and activity counts only. "
+                 "Documents are never stored or shared in a team."),
+    }
+
+
+def _team_event(conn, team_id: int, actor_id: int, kind: str,
+                detail: str = ""):
+    conn.execute(
+        "INSERT INTO team_events(team_id, actor_id, kind, detail,"
+        " created_at) VALUES (?,?,?,?,?)",
+        (team_id, actor_id, kind, detail[:200], time.time()))
+
+
+class TeamIn(BaseModel):
+    name: str = Field(max_length=60)
+
+
+@router.post("/teams")
+def create_team(body: TeamIn,
+                authorization: str | None = Header(default=None)):
+    user = _current_user(authorization)
+    name = body.name.strip()
+    if len(name) < 2:
+        raise HTTPException(400, "Give your team a name.")
+    if moderate(name) is not None:
+        raise HTTPException(400, "That team name isn't allowed.")
+    conn = _db()
+    try:
+        owned = conn.execute(
+            "SELECT COUNT(*) c FROM teams WHERE owner_id = ?",
+            (user["id"],)).fetchone()["c"]
+        if owned >= 5:
+            raise HTTPException(409, "You can own up to 5 teams.")
+        now = time.time()
+        cur = conn.execute(
+            "INSERT INTO teams(name, owner_id, created_at) VALUES (?,?,?)",
+            (name, user["id"], now))
+        team_id = cur.lastrowid
+        conn.execute(
+            "INSERT INTO team_members(team_id, user_id, role, status,"
+            " joined_at) VALUES (?,?,'owner','active',?)",
+            (team_id, user["id"], now))
+        _team_event(conn, team_id, user["id"], "created", name)
+        conn.commit()
+        team = _team_or_404(conn, team_id)
+        return {"ok": True, "team": _team_view(conn, team, user["id"])}
+    finally:
+        conn.close()
+
+
+@router.get("/teams/mine")
+def my_teams(authorization: str | None = Header(default=None)):
+    user = _current_user(authorization)
+    conn = _db()
+    try:
+        rows = conn.execute(
+            """SELECT t.*, m.role, m.status AS my_status FROM teams t
+               JOIN team_members m ON m.team_id = t.id
+               WHERE m.user_id = ? ORDER BY t.created_at DESC""",
+            (user["id"],)).fetchall()
+        teams, invites = [], []
+        for r in rows:
+            entry = {"id": r["id"], "name": r["name"],
+                     "owner_id": r["owner_id"], "my_role": r["role"]}
+            (teams if r["my_status"] == "active" else invites).append(entry)
+        return {"ok": True, "teams": teams, "invites": invites}
+    finally:
+        conn.close()
+
+
+@router.get("/teams/{team_id}")
+def team_detail(team_id: int,
+                authorization: str | None = Header(default=None)):
+    user = _current_user(authorization)
+    conn = _db()
+    try:
+        _require_team_member(conn, team_id, user["id"])
+        return {"ok": True,
+                "team": _team_view(conn, _team_or_404(conn, team_id),
+                                   user["id"])}
+    finally:
+        conn.close()
+
+
+class TeamInviteIn(BaseModel):
+    username: str
+
+
+@router.post("/teams/{team_id}/invite")
+def invite_team(team_id: int, body: TeamInviteIn,
+                authorization: str | None = Header(default=None)):
+    user = _current_user(authorization)
+    conn = _db()
+    try:
+        role = _require_team_member(conn, team_id, user["id"])
+        if role not in ("owner", "admin"):
+            raise HTTPException(
+                403, "Only the owner or an admin can invite members.")
+        target = conn.execute(
+            "SELECT * FROM users WHERE username = ? COLLATE NOCASE",
+            (body.username.strip(),)).fetchone()
+        if target is None:
+            raise HTTPException(404, "No Wersely user with that username.")
+        if _is_blocked_either(conn, user["id"], target["id"]):
+            raise HTTPException(403, "You can't invite this user.")
+        count = conn.execute(
+            "SELECT COUNT(*) c FROM team_members WHERE team_id = ?",
+            (team_id,)).fetchone()["c"]
+        if count >= TEAM_MAX_MEMBERS:
+            raise HTTPException(409, "This team is full.")
+        existing = conn.execute(
+            "SELECT status FROM team_members WHERE team_id = ?"
+            " AND user_id = ?", (team_id, target["id"])).fetchone()
+        if existing:
+            raise HTTPException(
+                409, "They're already a member or already invited.")
+        conn.execute(
+            "INSERT INTO team_members(team_id, user_id, role, status)"
+            " VALUES (?,?,'member','invited')", (team_id, target["id"]))
+        _team_event(conn, team_id, user["id"], "invited",
+                    target["username"])
+        conn.commit()
+        return {"ok": True,
+                "message": f"Invite sent to {target['username']}."}
+    finally:
+        conn.close()
+
+
+@router.post("/teams/{team_id}/accept")
+def accept_team(team_id: int,
+                authorization: str | None = Header(default=None)):
+    user = _current_user(authorization)
+    conn = _db()
+    try:
+        _team_or_404(conn, team_id)
+        cur = conn.execute(
+            "UPDATE team_members SET status = 'active', joined_at = ?"
+            " WHERE team_id = ? AND user_id = ? AND status = 'invited'",
+            (time.time(), team_id, user["id"]))
+        if not cur.rowcount:
+            raise HTTPException(404, "No invite found for you here.")
+        _team_event(conn, team_id, user["id"], "joined")
+        conn.commit()
+        return {"ok": True,
+                "team": _team_view(conn, _team_or_404(conn, team_id),
+                                   user["id"])}
+    finally:
+        conn.close()
+
+
+@router.post("/teams/{team_id}/decline")
+def decline_team(team_id: int,
+                 authorization: str | None = Header(default=None)):
+    user = _current_user(authorization)
+    conn = _db()
+    try:
+        cur = conn.execute(
+            "DELETE FROM team_members WHERE team_id = ? AND user_id = ?"
+            " AND status = 'invited'", (team_id, user["id"]))
+        if not cur.rowcount:
+            raise HTTPException(404, "No invite found for you here.")
+        conn.commit()
+        return {"ok": True, "message": "Invite declined."}
+    finally:
+        conn.close()
+
+
+class AnnouncementIn(BaseModel):
+    text: str = Field(max_length=500)
+
+
+@router.post("/teams/{team_id}/announcements")
+def post_announcement(team_id: int, body: AnnouncementIn,
+                      authorization: str | None = Header(default=None)):
+    user = _current_user(authorization)
+    text = body.text.strip()
+    if len(text) < 2:
+        raise HTTPException(400, "Write an announcement first.")
+    if _looks_like_attachment(text) or moderate(text) is not None:
+        raise HTTPException(
+            403, "That announcement was blocked — no offensive "
+                 "content, phone numbers, emails, bank/OTP/ID details "
+                 "or attachments/links.")
+    conn = _db()
+    try:
+        _require_team_member(conn, team_id, user["id"])
+        conn.execute(
+            "INSERT INTO team_announcements(team_id, author_id, text,"
+            " created_at) VALUES (?,?,?,?)",
+            (team_id, user["id"], text, time.time()))
+        _team_event(conn, team_id, user["id"], "announcement",
+                    text[:80])
+        conn.commit()
+        return {"ok": True,
+                "team": _team_view(conn, _team_or_404(conn, team_id),
+                                   user["id"])}
+    finally:
+        conn.close()
+
+
+class TeamRoleIn(BaseModel):
+    user_id: int
+    role: str  # admin | member
+
+
+@router.post("/teams/{team_id}/role")
+def set_team_role(team_id: int, body: TeamRoleIn,
+                  authorization: str | None = Header(default=None)):
+    user = _current_user(authorization)
+    if body.role not in ("admin", "member"):
+        raise HTTPException(400, "Role must be admin or member.")
+    conn = _db()
+    try:
+        team = _team_or_404(conn, team_id)
+        if team["owner_id"] != user["id"]:
+            raise HTTPException(403, "Only the team owner sets roles.")
+        if body.user_id == team["owner_id"]:
+            raise HTTPException(400, "The owner's role can't change.")
+        cur = conn.execute(
+            "UPDATE team_members SET role = ? WHERE team_id = ?"
+            " AND user_id = ? AND status = 'active'",
+            (body.role, team_id, body.user_id))
+        if not cur.rowcount:
+            raise HTTPException(404, "Member not found.")
+        conn.commit()
+        return {"ok": True,
+                "team": _team_view(conn, team, user["id"])}
+    finally:
+        conn.close()
+
+
+@router.post("/teams/{team_id}/remove/{member_id}")
+def remove_team_member(team_id: int, member_id: int,
+                       authorization: str | None = Header(default=None)):
+    user = _current_user(authorization)
+    conn = _db()
+    try:
+        team = _team_or_404(conn, team_id)
+        role = _require_team_member(conn, team_id, user["id"])
+        if member_id == team["owner_id"]:
+            raise HTTPException(400, "The owner can't be removed.")
+        target_role = _team_role(conn, team_id, member_id)
+        if target_role is None:
+            raise HTTPException(404, "Member not found.")
+        if role == "member" or (role == "admin"
+                                and target_role == "admin"
+                                and team["owner_id"] != user["id"]):
+            raise HTTPException(
+                403, "Only the owner (or an admin, for members) can "
+                     "remove people.")
+        conn.execute(
+            "DELETE FROM team_members WHERE team_id = ? AND user_id = ?",
+            (team_id, member_id))
+        _team_event(conn, team_id, user["id"], "removed", str(member_id))
+        conn.commit()
+        return {"ok": True, "team": _team_view(conn, team, user["id"])}
+    finally:
+        conn.close()
+
+
+@router.post("/teams/{team_id}/leave")
+def leave_team(team_id: int,
+               authorization: str | None = Header(default=None)):
+    user = _current_user(authorization)
+    conn = _db()
+    try:
+        team = _team_or_404(conn, team_id)
+        if team["owner_id"] == user["id"]:
+            raise HTTPException(
+                400, "Owners can't leave — delete the team instead, "
+                     "or remove members first.")
+        cur = conn.execute(
+            "DELETE FROM team_members WHERE team_id = ? AND user_id = ?"
+            " AND status = 'active'", (team_id, user["id"]))
+        if not cur.rowcount:
+            raise HTTPException(404, "You're not in this team.")
+        _team_event(conn, team_id, user["id"], "left")
+        conn.commit()
+        return {"ok": True, "message": "You left the team."}
+    finally:
+        conn.close()
+
+
+@router.delete("/teams/{team_id}")
+def delete_team(team_id: int,
+                authorization: str | None = Header(default=None)):
+    user = _current_user(authorization)
+    conn = _db()
+    try:
+        team = _team_or_404(conn, team_id)
+        if team["owner_id"] != user["id"]:
+            raise HTTPException(403, "Only the owner can delete a team.")
+        with conn:
+            conn.execute("DELETE FROM team_events WHERE team_id = ?",
+                         (team_id,))
+            conn.execute(
+                "DELETE FROM team_announcements WHERE team_id = ?",
+                (team_id,))
+            conn.execute("DELETE FROM team_members WHERE team_id = ?",
+                         (team_id,))
+            conn.execute("DELETE FROM teams WHERE id = ?", (team_id,))
+        return {"ok": True, "message": "Team deleted."}
+    finally:
+        conn.close()
+
+
+# ------------------------------------------------------- confessions wall
+# Signed-in users post anonymously: identity is hidden publicly but the
+# author id is stored server-side for abuse handling (stated plainly in
+# UI/rules). Posts auto-delete after 24 hours, pass the same moderation
+# filter as chat, can be reacted to and reported; 3 distinct reports
+# hide a post pending owner review via the reports queue.
+CONFESSION_DAILY_LIMIT = 5
+CONFESSION_HIDE_REPORTS = 3
+
+
+def _confession_view(conn, row, me_id: int) -> dict:
+    reactions = {}
+    for r in conn.execute(
+            "SELECT emoji, user_id FROM confession_reactions"
+            " WHERE confession_id = ?", (row["id"],)):
+        entry = reactions.setdefault(
+            r["emoji"], {"emoji": r["emoji"], "count": 0, "mine": False})
+        entry["count"] += 1
+        if r["user_id"] == me_id:
+            entry["mine"] = True
+    return {
+        "id": row["id"], "text": row["text"],
+        "created_at": row["created_at"],
+        "expires_at": row["created_at"] + MESSAGE_TTL_SECONDS,
+        "author": "Anonymous", "mine": row["author_id"] == me_id,
+        "reactions": list(reactions.values()),
+    }
+
+
+class ConfessionIn(BaseModel):
+    text: str = Field(max_length=500)
+
+
+@router.post("/confessions")
+def post_confession(body: ConfessionIn,
+                    authorization: str | None = Header(default=None)):
+    user = _current_user(authorization)
+    text = body.text.strip()
+    if len(text) < 3:
+        raise HTTPException(400, "Write your confession first.")
+    if _looks_like_attachment(text):
+        raise HTTPException(400, ATTACHMENT_MESSAGE)
+    conn = _db()
+    try:
+        now = time.time()
+        if user["muted_until"] > now:
+            raise HTTPException(
+                403, "Posting is paused on your account after repeated "
+                     "blocked messages.")
+        category = moderate(text)
+        if category is not None:
+            conn.execute(
+                "INSERT INTO moderation_log(user_id, category, created_at)"
+                " VALUES (?,?,?)", (user["id"], category, now))
+            if category == "child_safety":
+                conn.execute(
+                    "INSERT INTO reports(reporter_id, reported_id,"
+                    " message_id, reason, created_at)"
+                    " VALUES (?,?,NULL,?,?)",
+                    (user["id"], user["id"],
+                     "AUTO-FLAG: child-safety filter blocked a "
+                     "confession.", now))
+            conn.commit()
+            raise HTTPException(
+                403, "That confession was blocked and not posted — no "
+                     "offensive content, phone numbers, emails, "
+                     "bank/OTP/ID details or illegal activity.")
+        today_count = conn.execute(
+            "SELECT COUNT(*) c FROM confessions WHERE author_id = ?"
+            " AND created_at > ?", (user["id"], now - 86400),
+        ).fetchone()["c"]
+        if today_count >= CONFESSION_DAILY_LIMIT:
+            raise HTTPException(
+                429, "Confession limit reached for today "
+                     f"({CONFESSION_DAILY_LIMIT}/day).")
+        cur = conn.execute(
+            "INSERT INTO confessions(author_id, text, created_at)"
+            " VALUES (?,?,?)", (user["id"], text, now))
+        conn.commit()
+        row = conn.execute("SELECT * FROM confessions WHERE id = ?",
+                           (cur.lastrowid,)).fetchone()
+        return {"ok": True, "confession": _confession_view(conn, row,
+                                                           user["id"]),
+                "message": "Posted anonymously. It disappears after "
+                           "24 hours."}
+    finally:
+        conn.close()
+
+
+@router.get("/confessions")
+def list_confessions(authorization: str | None = Header(default=None)):
+    user = _current_user(authorization)
+    conn = _db()
+    try:
+        cutoff = time.time() - MESSAGE_TTL_SECONDS
+        rows = conn.execute(
+            "SELECT * FROM confessions WHERE created_at > ?"
+            " AND status = 'live' ORDER BY created_at DESC LIMIT 50",
+            (cutoff,)).fetchall()
+        return {"ok": True,
+                "confessions": [_confession_view(conn, r, user["id"])
+                                for r in rows],
+                "note": ("Anonymous to everyone here; author accounts "
+                         "are stored server-side only for abuse "
+                         "handling. Posts disappear after 24 hours.")}
+    finally:
+        conn.close()
+
+
+def _confession_or_404(conn, cid: int):
+    row = conn.execute(
+        "SELECT * FROM confessions WHERE id = ? AND status = 'live'"
+        " AND created_at > ?",
+        (cid, time.time() - MESSAGE_TTL_SECONDS)).fetchone()
+    if row is None:
+        raise HTTPException(404, "Confession not found (it may have "
+                                 "disappeared after 24 hours).")
+    return row
+
+
+@router.post("/confessions/{cid}/reactions")
+def react_confession(cid: int, body: ReactionIn,
+                     authorization: str | None = Header(default=None)):
+    user = _current_user(authorization)
+    if body.emoji not in REACTION_EMOJIS:
+        raise HTTPException(400, "Pick a reaction from the picker.")
+    conn = _db()
+    try:
+        row = _confession_or_404(conn, cid)
+        conn.execute(
+            "INSERT INTO confession_reactions(confession_id, user_id,"
+            " emoji, created_at) VALUES (?,?,?,?)"
+            " ON CONFLICT(confession_id, user_id)"
+            " DO UPDATE SET emoji = excluded.emoji",
+            (cid, user["id"], body.emoji, time.time()))
+        conn.commit()
+        return {"ok": True,
+                "confession": _confession_view(conn, row, user["id"])}
+    finally:
+        conn.close()
+
+
+@router.delete("/confessions/{cid}/reactions")
+def unreact_confession(cid: int,
+                       authorization: str | None = Header(default=None)):
+    user = _current_user(authorization)
+    conn = _db()
+    try:
+        row = _confession_or_404(conn, cid)
+        conn.execute(
+            "DELETE FROM confession_reactions WHERE confession_id = ?"
+            " AND user_id = ?", (cid, user["id"]))
+        conn.commit()
+        return {"ok": True,
+                "confession": _confession_view(conn, row, user["id"])}
+    finally:
+        conn.close()
+
+
+@router.post("/confessions/{cid}/report")
+def report_confession(cid: int,
+                      authorization: str | None = Header(default=None)):
+    user = _current_user(authorization)
+    conn = _db()
+    try:
+        row = _confession_or_404(conn, cid)
+        if row["author_id"] == user["id"]:
+            raise HTTPException(400, "That's your own confession — "
+                                     "you can delete it instead.")
+        cur = conn.execute(
+            "INSERT OR IGNORE INTO confession_reports(confession_id,"
+            " reporter_id, created_at) VALUES (?,?,?)",
+            (cid, user["id"], time.time()))
+        if cur.rowcount:
+            conn.execute(
+                "INSERT INTO reports(reporter_id, reported_id,"
+                " message_id, reason, created_at) VALUES (?,?,NULL,?,?)",
+                (user["id"], row["author_id"],
+                 "Anonymous confession reported.", time.time()))
+        count = conn.execute(
+            "SELECT COUNT(*) c FROM confession_reports"
+            " WHERE confession_id = ?", (cid,)).fetchone()["c"]
+        hidden = count >= CONFESSION_HIDE_REPORTS
+        if hidden:
+            conn.execute(
+                "UPDATE confessions SET status = 'hidden' WHERE id = ?",
+                (cid,))
+        conn.commit()
+        return {"ok": True, "hidden": hidden,
+                "message": "Thanks — reported for review."}
+    finally:
+        conn.close()
+
+
+@router.delete("/confessions/{cid}")
+def delete_confession(cid: int,
+                      authorization: str | None = Header(default=None)):
+    user = _current_user(authorization)
+    conn = _db()
+    try:
+        row = conn.execute(
+            "SELECT * FROM confessions WHERE id = ? AND author_id = ?",
+            (cid, user["id"])).fetchone()
+        if row is None:
+            raise HTTPException(404, "Confession not found.")
+        conn.execute(
+            "DELETE FROM confession_reactions WHERE confession_id = ?",
+            (cid,))
+        conn.execute(
+            "DELETE FROM confession_reports WHERE confession_id = ?",
+            (cid,))
+        conn.execute("DELETE FROM confessions WHERE id = ?", (cid,))
+        conn.commit()
+        return {"ok": True, "message": "Confession deleted."}
+    finally:
+        conn.close()
+
+
+# ----------------------------------------------------- coming-soon interest
+COMING_SOON_FEATURES = {
+    "video-calls": "Video calls",
+    "stories": "Stories / status",
+    "group-chat": "Group chat",
+    "pdf-scanner": "PDF scanner",
+    "mobile-apps": "Mobile apps",
+    "cloud-import": "Cloud import",
+    "e-signatures": "E-signatures",
+    "sticker-trading": "Sticker trading",
+    "merge-leagues": "Merge leagues",
+    "more-languages": "More languages",
+    "private-vault": "Private vault",
+}
+
+
+@router.get("/coming-soon/interest")
+def coming_soon_interest():
+    conn = _db()
+    try:
+        counts = {r["feature_id"]: r["c"] for r in conn.execute(
+            "SELECT feature_id, COUNT(*) c FROM feature_interest"
+            " GROUP BY feature_id")}
+        return {"ok": True, "features": [
+            {"id": fid, "name": name, "interest": counts.get(fid, 0)}
+            for fid, name in COMING_SOON_FEATURES.items()]}
+    finally:
+        conn.close()
+
+
+class InterestIn(BaseModel):
+    feature_id: str
+    device_id: str | None = Field(default=None, max_length=80)
+
+
+@router.post("/coming-soon/interest")
+def register_interest(body: InterestIn,
+                      authorization: str | None = Header(default=None)):
+    if body.feature_id not in COMING_SOON_FEATURES:
+        raise HTTPException(404, "Unknown feature.")
+    identity = None
+    if authorization:
+        try:
+            identity = f"user:{_current_user(authorization)['id']}"
+        except HTTPException:
+            identity = None
+    if identity is None:
+        if not body.device_id or len(body.device_id) < 8:
+            raise HTTPException(
+                400, "Sign in or enable device storage to register "
+                     "interest.")
+        identity = "device:" + hashlib.sha256(
+            body.device_id.encode()).hexdigest()[:32]
+    conn = _db()
+    try:
+        cur = conn.execute(
+            "INSERT OR IGNORE INTO feature_interest(feature_id,"
+            " identity, created_at) VALUES (?,?,?)",
+            (body.feature_id, identity, time.time()))
+        conn.commit()
+        count = conn.execute(
+            "SELECT COUNT(*) c FROM feature_interest WHERE feature_id = ?",
+            (body.feature_id,)).fetchone()["c"]
+        return {"ok": True, "feature_id": body.feature_id,
+                "interest": count, "already": not bool(cur.rowcount)}
+    finally:
+        conn.close()
+
+
 # ------------------------------------------------- rules & consent exchange
 COMMUNITY_RULES = {
     "terms_version": TERMS_VERSION,
@@ -2142,7 +4263,7 @@ COMMUNITY_RULES = {
         "Friends & Chat is live now in the deployed edition — it is not "
         "coming soon. Create a free Social profile, send or accept friend "
         "requests, chat with unlimited messages that disappear after "
-        "24 hours, and make audio-only voice calls to accepted friends."
+        "24 hours, make audio-only voice calls, listen to original tracks ""together, react to messages, earn streaks/coins/badges, and ""(if you opt in) receive anonymous questions."
     ),
     "summary": (
         "Friends & Chat is live now. Wersely Social is optional and free; PDF tools never need an "
@@ -2164,7 +4285,8 @@ COMMUNITY_RULES = {
         "browser cannot fully block screenshots and the other person "
         "could photograph their screen. You can "
         "permanently delete your "
-        "account and all its social data at any time from your profile "
+        "account and all its social data (including coins, badges, "
+        "reactions and anonymous questions) at any time from your profile "
         "(password + explicit confirmation); the username then becomes "
         "available again for a completely fresh start. These rules reduce "
         "risk; they are not a legal guarantee, and automated filtering is "
@@ -2191,6 +4313,28 @@ COMMUNITY_RULES = {
         "chat are unaffected).",
         "Sharing a social-media handle only through 'Exchange socials', "
         "when both people explicitly accept.",
+        "Reacting to a friend's message with an emoji (one reaction "
+        "per person per message; reactions disappear with the message "
+        "after 24 hours).",
+        "Listening together with an accepted friend to Wersely's "
+        "built-in original generated tracks — the host controls "
+        "playback; no copyrighted music and no external links.",
+        "Solving the daily hard puzzle (one attempt a day, timed, "
+        "coins + leaderboard points for correct answers).",
+        "Sending one anonymous compliment per friend per day.",
+        "Posting anonymously on the confessions wall (24-hour "
+        "auto-delete, reactions, report/delete; identity hidden "
+        "publicly, stored server-side for abuse handling).",
+        "Creating/joining a team workspace for announcements and "
+        "activity counts (never document storage).",
+        "Earning daily streaks, fun-only Wersely coins and badges, "
+        "spinning the daily wheel once a day, and spending coins on "
+        "cosmetic accents/frames/character tokens. Coins have no cash "
+        "value and are never sold.",
+        "Opening an anonymous question box on your profile (opt-in) "
+        "and answering or deleting questions publicly; or asking "
+        "someone whose box is open. Askers are anonymous to the "
+        "profile owner.",
         "Blocking or reporting anyone, at any time, for any reason.",
         "Deleting your account and all its social data permanently, at any "
         "time, from your profile — or resetting only this device's local "
@@ -2210,6 +4354,15 @@ COMMUNITY_RULES = {
         "Illegal or harmful activity: drugs, weapons, fraud/scams, hacking, "
         "fake documents, gambling promotion, extremist praise, or "
         "encouraging self-harm.",
+        "Abusing anonymous questions (harassment, personal data, spam) "
+        "— askers are anonymous to the owner but their account is "
+        "stored server-side, so questions can be reported, the asker "
+        "blocked, and abuse reviewed/muted/banned.",
+        "Posting personal details about anyone, harassment or "
+        "illegal content on the confessions wall, or trying to "
+        "identify anonymous posters.",
+        "Cheating gamification (fake activity, multiple accounts to "
+        "farm coins/spins) — coins, badges and unlocks may be removed.",
         "Spam, impersonation (including reserved or look-alike usernames), "
         "or repeatedly re-requesting after a decline.",
         "Harassing, threatening or abusive behaviour on voice calls, "
@@ -2292,6 +4445,88 @@ COMMUNITY_RULES = {
         "You can hide preview text in popups/notifications in your "
         "Friends profile settings. Alerts never show for your own "
         "messages or for the chat you already have open."
+    ),
+    "gamification": (
+        "Daily streaks, Wersely coins, badges and the daily spin wheel "
+        "are a fun layer stored on your Social account. Activity "
+        "(merges, tools, daily check-in) earns capped coins; the spin "
+        "is decided on the server once per day; coins can unlock "
+        "cosmetic theme accents, a DP frame or a character token. "
+        "Coins have no cash or real-world value, cannot be bought, "
+        "sold or transferred, and may be adjusted if abused. Guests "
+        "without an account keep a local-only fallback in their "
+        "browser that does not sync."
+    ),
+    "listen_together": (
+        "Listen together is friends-only: one friend hosts, the other "
+        "joins, and both hear the same built-in original Wersely "
+        "generated track (composed in your browser with WebAudio — no "
+        "copyrighted music, no external links, nothing uploaded). The "
+        "host controls play/pause/track; positions sync approximately "
+        "by polling, so small timing differences are normal. Sessions "
+        "are held in server memory only and end when either person "
+        "leaves or blocks the other; no listening history is kept."
+    ),
+    "anonymous_questions": (
+        "The anonymous question box is opt-in: only profiles that turn "
+        "it on can receive questions. Askers are anonymous to the "
+        "profile owner — the owner never sees who asked — but the "
+        "asker's account id IS stored server-side so abuse can be "
+        "reported, the asker blocked (without revealing them), and "
+        "violations reviewed, muted or banned. Questions and public "
+        "answers pass the same safety filter as chat (no offensive "
+        "content, phone numbers, emails, bank/OTP/ID details or "
+        "illegal activity) and are rate-limited. Owners choose which "
+        "questions to answer publicly on their profile and can delete "
+        "any question. You are responsible for what you ask and "
+        "answer; Wersely cannot guarantee any user's behaviour."
+    ),
+    "confessions": (
+        "The confessions wall is for signed-in users posting "
+        "anonymously: your identity is hidden publicly, but your "
+        "account id is stored server-side so abuse can be reported, "
+        "reviewed and acted on (mutes/bans). Posts pass the same "
+        "safety filter as chat (no offensive content, phone numbers, "
+        "emails, bank/OTP/ID details or illegal activity), are "
+        "rate-limited, can be reacted to and reported (3 reports "
+        "hide a post pending review), can be deleted by their "
+        "author, and auto-delete after 24 hours. Disclaimer: "
+        "confessions are other users' words — Wersely cannot "
+        "guarantee their truth or any user's behaviour, and you are "
+        "responsible for what you post. Never post personal details "
+        "about yourself or anyone else."
+    ),
+    "daily_puzzle": (
+        "One hard puzzle a day from Wersely's bank of 1000 original "
+        "generated questions (math, sequences, logic, patterns — no "
+        "copied quiz content), the same for everyone that day. The "
+        "timer starts when you open it, you answer once, and the "
+        "server checks it. Correct answers earn coins and points and "
+        "count toward your streak; daily and all-time leaderboards "
+        "show usernames, points and times."
+    ),
+    "compliments": (
+        "You can send one anonymous compliment per friend per day, "
+        "from Wersely's original compliment bank or your own filtered "
+        "words. The receiver sees the compliment, never who sent it; "
+        "the sender's account is stored server-side only so abuse "
+        "can be handled. Custom compliments pass the same safety "
+        "filter as chat."
+    ),
+    "teams": (
+        "Team workspaces let you create a team, invite members by "
+        "username, set owner/admin/member roles, see member activity "
+        "counts (merges/tools/streaks) and post announcements "
+        "(safety-filtered). Teams never store or share documents: "
+        "PDFs stay private and are processed temporarily as always. "
+        "Owners can remove members or delete the team; members can "
+        "leave anytime."
+    ),
+    "reactions": (
+        "You can react to a friend's message with one emoji (change "
+        "or remove it anytime). Both friends see reaction counts and "
+        "who reacted. Reactions are deleted together with the "
+        "message after 24 hours."
     ),
     "socialising_responsibility": (
         "Wersely provides safety tools — friends-only chat after a request "
@@ -2380,7 +4615,22 @@ COMMUNITY_RULES = {
         "it was sent, for both people, and expired messages are never "
         "shown again), reports and moderation categories (metadata kept "
         "for safety, without deleted or blocked message text), and "
-        "exchange consent records. Voice-call signaling (connection "
+        "exchange consent records, message reactions (deleted with "
+        "their message after 24 hours), anonymous questions and "
+        "answers (the asker's account id is stored server-side for "
+        "abuse reporting/blocking/review but is never shown to the "
+        "profile owner; answered Q&As are public on the profile), "
+        "and gamification progress (streak, coins, badges, spins, "
+        "puzzle attempts/points — leaderboards show username, points "
+        "and time), compliments sent/received (sender stored "
+        "server-side for abuse handling, never shown to the "
+        "receiver), team memberships/roles/announcements/activity "
+        "counts (teams never store documents), confessions "
+        "(author id stored server-side for abuse handling, never "
+        "shown publicly; auto-deleted after 24 hours), and "
+        "coming-soon interest registrations, "
+        "unlocks). Listen-together session state is held in server "
+        "memory only and no listening history is kept. Voice-call signaling (connection "
         "setup data, which can include network addresses) is held in "
         "server memory only while a call rings/connects and is erased "
         "when the call ends or ringing expires; call audio is "
