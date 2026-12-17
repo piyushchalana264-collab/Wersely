@@ -15,7 +15,8 @@ import StickerArt from './StickerArt';
 // afterwards edited only in profile/settings — never re-asked. Optional
 // bio + "open to add
 // friends" toggle control People-directory discovery. Chat only between
-// accepted friends, unlimited messages per day.
+// accepted friends, unlimited messages per day. Messages disappear after
+// 24 hours (deleted server-side 24 hours after sending, for both people).
 // Server-side safety blocks offensive content, personal data (phone numbers
 // in any region, emails, bank/OTP/ID details) and illegal solicitation
 // before delivery. Social handles move only via consent-based Exchange
@@ -77,7 +78,12 @@ interface Message {
   gif_id?: string | null;
   gif?: { id: string; title: string; category: string; url: string } | null;
   created_at: number;
+  expires_at?: number;
 }
+
+const MESSAGE_TTL_SECONDS = 24 * 3600;
+const isLiveMessage = (m: Message) =>
+  m.created_at > Date.now() / 1000 - MESSAGE_TTL_SECONDS;
 
 interface GifItem {
   id: string; title: string; category: string; keywords: string;
@@ -251,11 +257,16 @@ export default function SocialPage() {
       try {
         const data = await api<{ messages: Message[] }>(
           `/api/social/chat/${chatWith.id}?after_id=${lastIdRef.current}&limit=200`);
-        if (!alive || !data.messages.length) return;
-        lastIdRef.current = data.messages[data.messages.length - 1].id;
+        if (!alive) return;
+        if (data.messages.length) {
+          lastIdRef.current = data.messages[data.messages.length - 1].id;
+        }
+        // Messages disappear after 24 hours — drop expired ones from
+        // the open chat too, not just from the server.
         setMessages((prev) => {
           const seen = new Set(prev.map((m) => m.id));
-          return [...prev, ...data.messages.filter((m) => !seen.has(m.id))];
+          return [...prev, ...data.messages.filter((m) => !seen.has(m.id))]
+            .filter(isLiveMessage);
         });
       } catch { /* keep polling quietly */ }
     };
@@ -557,7 +568,9 @@ export default function SocialPage() {
         <p>
           <strong>Safe by design:</strong> offensive content, phone numbers (any region),
           emails, bank/OTP/ID details and illegal activity are detected on the server and
-          blocked before delivery. Repeat violations pause chat. Want to connect elsewhere?
+          blocked before delivery. Repeat violations pause chat. <strong>Messages
+          disappear after 24 hours</strong> — deleted 24 hours after sending, for
+          both people (screenshots can’t be recalled). Want to connect elsewhere?
           Use <strong>Exchange socials</strong> in chat — handles are shared only if both
           of you agree. Automated filtering isn’t perfect, so block &amp; report are always
           one tap away. <strong>Wersely cannot guarantee</strong> any user’s identity,
@@ -686,7 +699,8 @@ export default function SocialPage() {
                     Community Rules, Terms &amp; Conditions and Privacy note</button>{' '}
                   below. I understand phone numbers and personal/financial/ID
                   details are not allowed in chat, offensive or illegal content
-                  is blocked, and my account can be muted or banned for violations.
+                  is blocked, messages disappear after 24 hours, and my account
+                  can be muted or banned for violations.
                   I also understand Wersely provides safety tools but cannot
                   guarantee any user’s identity, behaviour or safety on or off
                   Wersely, and I am responsible for my own actions and decisions
@@ -981,7 +995,7 @@ export default function SocialPage() {
                   <UserAvatar user={chatWith} />
                   <div className="min-w-0 flex-1">
                     <p className="truncate font-semibold">{chatWith.username}</p>
-                    <p className="text-xs text-ink/50">Unlimited messages</p>
+                    <p className="text-xs text-ink/50">Unlimited messages · disappear after 24 hours</p>
                   </div>
                   <button type="button" className={btnLight}
                     onClick={() => setShowExchangeForm((v) => !v)}>
@@ -1057,7 +1071,7 @@ export default function SocialPage() {
                   {messages.length === 0 && (
                     <p className="py-10 text-center text-sm text-ink/45">
                       Say hello to {chatWith.username} 👋<br />
-                      <span className="text-xs">Text + built-in GIFs only — no attachments. Offensive content and phone/personal details are blocked automatically.</span>
+                      <span className="text-xs">Messages disappear after 24 hours. Text + built-in GIFs only — no attachments. Offensive content and phone/personal details are blocked automatically.</span>
                     </p>
                   )}
                   {messages.map((m) => {
@@ -1144,7 +1158,8 @@ export default function SocialPage() {
                   <MessageCircle className="mx-auto h-10 w-10 text-accent" />
                   <p className="mt-4 font-display text-2xl font-semibold">Pick a friend to chat</p>
                   <p className="mt-2 text-sm text-ink/55">
-                    Unlimited messages, every day. Chat opens after they accept your request.
+                    Unlimited messages, every day — and messages disappear after
+                    24 hours. Chat opens after they accept your request.
                   </p>
                 </div>
               </div>

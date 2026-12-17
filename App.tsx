@@ -343,7 +343,7 @@ const FAQS = [
   ['What happens to my files?', 'Files are processed in a private temporary folder and deleted automatically. Download links work once and expire within minutes. Your documents are never used for training and never kept as an archive.'],
   ['Is the free plan really free?', 'Yes — merging, splitting, organizing, basic compression and image conversion are free, with no forced watermark on your output.'],
   ['How accurate is PDF to Word?', 'It is an honest text-based extraction: words and page breaks are preserved, but exact layout and styling are not. We label it that way instead of pretending otherwise.'],
-  ['Is Wersely Social safe?', 'Creating a free Social profile is optional (username + password, no email; add a bio and stay open to add friends only if you want). Chat is friends-only after a request is accepted, with unlimited messages. Offensive content, phone numbers (any region), emails, bank/OTP/ID details and illegal activity are blocked on the server before delivery, with strikes and mutes for repeat violations. Social handles can be exchanged only when both people consent. Automated filtering is not perfect, so block and report are always available. Wersely provides these safety tools but cannot guarantee any user’s identity, behaviour or safety, on or off Wersely — you are responsible for your own actions and decisions when socialising: who you accept, what you share, and any off-platform contact. Never share phone, password, OTP, money or address; block and report if anything feels wrong.'],
+  ['Is Wersely Social safe?', 'Creating a free Social profile is optional (username + password, no email; add a bio and stay open to add friends only if you want). Chat is friends-only after a request is accepted, with unlimited messages, and messages disappear after 24 hours (deleted 24 hours after sending, for both people; screenshots cannot be recalled). Offensive content, phone numbers (any region), emails, bank/OTP/ID details and illegal activity are blocked on the server before delivery, with strikes and mutes for repeat violations. Social handles can be exchanged only when both people consent. Automated filtering is not perfect, so block and report are always available. Wersely provides these safety tools but cannot guarantee any user’s identity, behaviour or safety, on or off Wersely — you are responsible for your own actions and decisions when socialising: who you accept, what you share, and any off-platform contact. Never share phone, password, OTP, money or address; block and report if anything feels wrong.'],
   ['Can I use my own wallpaper?', 'Yes — Background Studio offers the Aurora and Ink Flow themes, and lets you add your own wallpaper. Only upload wallpapers and files you have the rights to use.'],
   ['Which conversions need extra engines?', 'Word/Excel/PowerPoint to PDF uses LibreOffice on the server, and OCR uses OCRmyPDF/Tesseract. If an engine is not installed on a deployment, the tool says so clearly instead of faking a result.'],
 ];
@@ -505,7 +505,7 @@ function Home() {
             ['🧰', `${TOOLS.length} working PDF tools`, 'Organize, compress, convert, edit, secure, OCR, compare — each tool really processes your file.', '#/tools', 'Browse tools'],
             ['🔒', 'Privacy by architecture', 'Temporary processing, auto-delete, one-time download links. Documents are never kept or trained on.', '#/privacy', 'How privacy works'],
             ['🎴', 'Characters & ranks', 'Every 2 merges earns an original anime character for your collection and DP.', '#/characters', 'Meet the characters'],
-            ['🤝', 'Friends, safely', 'Optional free Social profile, unlimited friends-only chat, GIFs only, personal-data blocking.', '#/friends', 'Open Friends'],
+            ['🤝', 'Friends, safely', 'Optional free Social profile, unlimited friends-only chat, messages disappear after 24 hours, GIFs only, personal-data blocking.', '#/friends', 'Open Friends'],
           ].map(([emoji, name, blurb, href, cta]) => (
             <a key={name} href={href} className="group rounded-2xl border border-ink/5 bg-white p-4 shadow-card transition duration-200 hover:-translate-y-0.5 hover:border-ink/20 hover:shadow-lift focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent">
               <p className="text-2xl" aria-hidden><span className="emoji-float inline-block">{emoji}</span></p>
@@ -703,7 +703,7 @@ function AboutPage() {
               <li>Private temporary processing; files auto-delete after your download.</li>
               <li>One-time download links that expire within minutes.</li>
               <li>Your documents are never used for training, and never kept as an archive.</li>
-              <li>Chat safety blocks phone/personal/financial/ID details before delivery.</li>
+              <li>Chat safety blocks phone/personal/financial/ID details before delivery, and messages disappear after 24 hours.</li>
               <li>Your greeting, mood, stickers and wallpaper live in your browser’s local storage.</li>
             </ul>
           </div>
@@ -738,7 +738,7 @@ function AboutPage() {
             ['😊', 'Mood check-ins', 'Tell Wersely your mood; the greeting, emoji and colours gently adapt.'],
             ['🎴', 'Stickers, DP & ranks', 'Every 2 merges unlocks an original anime sticker. Set it as DP, climb the ranks.'],
             ['😂', 'Corporate memes', '2,000 original safe-for-work meme messages — a subtle “Need a smile?” when you want one.'],
-            ['🤝', 'Friends, safely', 'Unlimited chat after requests are accepted, consent-based social exchange, and personal-data blocking.'],
+            ['🤝', 'Friends, safely', 'Unlimited chat after requests are accepted, messages disappear after 24 hours, consent-based social exchange, and personal-data blocking.'],
             ['🔒', 'Privacy first', 'No account for tools, temporary processing, one-time downloads, honest labels everywhere.'],
           ].map(([emoji, name, blurb]) => (
             <div key={name} className="rounded-2xl border border-ink/5 bg-white p-5 shadow-card transition duration-200 hover:-translate-y-0.5 hover:shadow-lift">

@@ -27,7 +27,7 @@ export function RulesSection() {
     <div>
       <h3 className="font-semibold text-ink">✅ Allowed</h3>
       <ul className="mt-2 list-disc space-y-1.5 pl-5">
-        <li>Kind chat with accepted friends, from any region — unlimited messages, text + GIFs from the built-in original Wersely GIF picker.</li>
+        <li>Kind chat with accepted friends, from any region — unlimited messages, text + GIFs from the built-in original Wersely GIF picker. <strong>Messages disappear after 24 hours</strong> (deleted 24 hours after sending, for both people; friends and accounts remain).</li>
         <li>A short public bio and being listed in People, only while you choose to be open to add friends (turn it off anytime to hide and stop new requests; existing friends/chat unaffected).</li>
         <li>Sharing a social handle only through Exchange socials, when both agree.</li>
         <li>Blocking or reporting anyone, anytime, for any reason.</li>
@@ -42,6 +42,9 @@ export function RulesSection() {
         3 strikes pause chat (1 hour → 24 hours → 7 days). Severe violations
         pause chat immediately and are flagged for owner review. Automated
         filtering isn’t perfect — please block &amp; report anything it misses.
+        Messages disappear after 24 hours, so report harmful messages before
+        they expire; report/moderation metadata (who, when, category, strikes)
+        is kept for safety without retaining the deleted message text.
       </p>
     </div>
     <div>
@@ -91,6 +94,10 @@ export function TermsSection() {
       block and report if anything feels wrong. To the extent permitted by
       law, Wersely is not liable for other users’ actions or for interactions
       that move off Wersely.</li>
+    <li><strong>Messages disappear after 24 hours:</strong> each message is
+      deleted from the live database 24 hours after it was sent, for both
+      people. Friends and accounts remain, and report/moderation metadata is
+      kept without the deleted message text. Screenshots can’t be recalled.</li>
     <li>Exchange socials records both users’ consent, timestamps and terms version.
       Either person can decline or revoke. Wersely does not verify identity.</li>
     <li>Only upload wallpapers and files you have the rights to use. Your content
@@ -123,11 +130,17 @@ export function PrivacySection() {
     <li>PDF documents are processed in temporary folders and deleted; never stored,
       never used for training.</li>
     <li>Social data stored: username, hashed password, auto-detected region (used silently for festival greetings, never shown on your profile, People, friends or chat; manual override only in homepage settings), sticker DP, optional bio and open-to-friends status (public only by your choice — shown in People while open; hide anytime), optional rank display toggle, optional gender (only if you choose it; private by default, never exposed in public profile/friends/chat — only your DP sticker shows; used only to choose your character reward pool and starter DP, never for ads, pricing or access; changeable and deletable anytime; “Prefer not to say” is treated equally),
-      friendships, chat messages, reports, moderation categories (not blocked
-      message text), and exchange consent records. Kept until you delete your
+      friendships, chat messages (<strong>messages disappear after 24
+      hours</strong> — each message is deleted from the live database 24 hours
+      after it was sent, for both people, and expired messages are never shown
+      again), reports and moderation categories (metadata kept for safety,
+      without deleted or blocked message text), and exchange consent records.
+      Other social data is kept until you delete your
       account (profile → “Delete my account &amp; all data”, password +
       explicit confirmation; permanent cascade as described in the Terms),
       the owner removes it, or the database resets (see deployment notes).
+      Chats are checked on the server before delivery for safety, so they are
+      not end-to-end encrypted.
       Deletion removes your data from the live database immediately; copies
       outside the app — host backups/snapshots if the owner enabled them
       (until the provider rotates them) and anything other people already

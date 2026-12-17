@@ -14,8 +14,12 @@ accepted. Chat is text + built-in picker GIFs only: attachments of any
 kind (files, images, videos, documents, arbitrary GIF/media URLs, data
 URLs, base64 blobs) are rejected server-side; GIFs must be catalog ids
 from app/gifs.py (original Wersely animated assets, no external service). Messages are UNLIMITED per day; the only limit is a short
-anti-spam burst cap (per minute, configurable). Bio and open status are
-public only by the user's own choice; gender is private and never exposed.
+anti-spam burst cap (per minute, configurable). Messages disappear after
+24 hours: every text/GIF message is deleted from the live database 24
+hours after it was sent, for both people (friends and accounts remain;
+report/moderation metadata is kept without the deleted message text).
+Bio and open status are public only by the user's own choice; gender is
+private and never exposed.
 
 Moderation is server-side and happens BEFORE delivery: a message that
 matches the safety filter is never stored as a message and never reaches
@@ -72,7 +76,10 @@ BURST_PER_MINUTE = int(os.getenv("SOCIAL_BURST_PER_MINUTE", "30"))
 SESSION_DAYS = int(os.getenv("SOCIAL_SESSION_DAYS", "30"))
 MUTE_DURATIONS = [3600, 86400, 7 * 86400]  # 1h, 24h, 7d (escalating)
 SEVERE_MUTE_SECONDS = int(os.getenv("SOCIAL_SEVERE_MUTE_DAYS", "30")) * 86400
-TERMS_VERSION = "2026-12-17.4"
+TERMS_VERSION = "2026-12-17.5"
+MESSAGE_TTL_SECONDS = 24 * 3600  # messages disappear after 24 hours
+MESSAGE_CLEANUP_SECONDS = int(
+    os.getenv("SOCIAL_MESSAGE_CLEANUP_SECONDS", "3600"))
 EXCHANGE_COOLDOWN_SECONDS = int(
     os.getenv("SOCIAL_EXCHANGE_COOLDOWN_HOURS", "24")) * 3600
 # Phone-linked messengers are deliberately excluded: handles only, never
@@ -83,6 +90,50 @@ EXCHANGE_PLATFORMS = {"Instagram", "X", "YouTube", "LinkedIn", "Facebook",
 router = APIRouter(prefix="/api/social", tags=["social"])
 _init_lock = threading.Lock()
 _initialized = False
+_cleanup_lock = threading.Lock()
+_cleanup_started = False
+
+
+def _purge_expired_messages(conn: sqlite3.Connection,
+                            now: float | None = None) -> int:
+    """Delete messages sent 24+ hours ago. Report rows survive as
+    metadata (who/when/reason) with message_id cleared, so no deleted
+    message text is retained. Returns how many messages were purged."""
+    cutoff = (time.time() if now is None else now) - MESSAGE_TTL_SECONDS
+    conn.execute(
+        "UPDATE reports SET message_id = NULL WHERE message_id IN "
+        "(SELECT id FROM messages WHERE created_at <= ?)", (cutoff,))
+    cur = conn.execute(
+        "DELETE FROM messages WHERE created_at <= ?", (cutoff,))
+    conn.commit()
+    if cur.rowcount:
+        # Truncate the WAL so purged text does not linger in it.
+        try:
+            conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+        except sqlite3.Error:
+            pass
+    return cur.rowcount
+
+
+def _message_cleanup_loop() -> None:
+    while True:
+        time.sleep(MESSAGE_CLEANUP_SECONDS)
+        try:
+            _db().close()  # opening the DB purges expired messages
+        except Exception:
+            pass  # lazy purge on the next social request still applies
+
+
+def _start_message_cleanup() -> None:
+    global _cleanup_started
+    if MESSAGE_CLEANUP_SECONDS <= 0:
+        return
+    with _cleanup_lock:
+        if _cleanup_started:
+            return
+        _cleanup_started = True
+    threading.Thread(target=_message_cleanup_loop, daemon=True,
+                     name="wersely-message-cleanup").start()
 
 
 def _db() -> sqlite3.Connection:
@@ -94,6 +145,7 @@ def _db() -> sqlite3.Connection:
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA journal_mode=WAL")
     conn.execute("PRAGMA foreign_keys=ON")
+    conn.execute("PRAGMA secure_delete=ON")
     with _init_lock:
         if not _initialized:
             conn.executescript(
@@ -141,6 +193,8 @@ def _db() -> sqlite3.Connection:
                 );
                 CREATE INDEX IF NOT EXISTS idx_messages_pair
                     ON messages(sender_id, recipient_id, id);
+                CREATE INDEX IF NOT EXISTS idx_messages_created
+                    ON messages(created_at);
                 CREATE TABLE IF NOT EXISTS reports (
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
                     reporter_id INTEGER NOT NULL REFERENCES users(id),
@@ -208,6 +262,11 @@ def _db() -> sqlite3.Connection:
                 conn.execute("ALTER TABLE messages ADD COLUMN gif_id TEXT")
             conn.commit()
             _initialized = True
+    # Lazy purge on every social DB open (startup + activity): expired
+    # messages are removed even if the server was asleep at expiry time,
+    # and list/preview queries also filter them out as a second guard.
+    _purge_expired_messages(conn)
+    _start_message_cleanup()
     return conn
 
 
@@ -1338,10 +1397,18 @@ def report(body: ReportIn, authorization: str | None = Header(default=None)):
     try:
         if conn.execute("SELECT 1 FROM users WHERE id = ?", (body.user_id,)).fetchone() is None:
             raise HTTPException(404, "User not found.")
+        # Keep report metadata only: a message id is stored only while
+        # that message still exists (it disappears after 24 hours, and
+        # the purge clears message_id on older reports).
+        message_id = body.message_id
+        if message_id is not None and conn.execute(
+                "SELECT 1 FROM messages WHERE id = ?",
+                (message_id,)).fetchone() is None:
+            message_id = None
         conn.execute(
             "INSERT INTO reports(reporter_id, reported_id, message_id, reason, created_at)"
             " VALUES (?,?,?,?,?)",
-            (user["id"], body.user_id, body.message_id, body.reason.strip(), time.time()),
+            (user["id"], body.user_id, message_id, body.reason.strip(), time.time()),
         )
         conn.commit()
         return {"ok": True, "message": "Thanks — report saved for review. You can also block this user."}
@@ -1427,6 +1494,7 @@ def _message_view(row) -> dict:
                  "category": gif["category"], "url": gif["url"]}
                 if gif else None),
         "created_at": row["created_at"],
+        "expires_at": row["created_at"] + MESSAGE_TTL_SECONDS,
     }
 
 
@@ -1585,28 +1653,33 @@ def list_messages(other_id: int, after_id: int = 0, limit: int = 100,
     conn = _db()
     try:
         other = _require_friends(conn, user["id"], other_id)
+        cutoff = time.time() - MESSAGE_TTL_SECONDS
         if after_id:
             rows = conn.execute(
                 """SELECT * FROM messages
                    WHERE ((sender_id = ? AND recipient_id = ?)
                        OR (sender_id = ? AND recipient_id = ?))
-                     AND id > ? ORDER BY id ASC LIMIT ?""",
-                (user["id"], other_id, other_id, user["id"], after_id, limit),
+                     AND id > ? AND created_at > ?
+                   ORDER BY id ASC LIMIT ?""",
+                (user["id"], other_id, other_id, user["id"], after_id,
+                 cutoff, limit),
             ).fetchall()
         else:
             rows = conn.execute(
                 """SELECT * FROM (
                        SELECT * FROM messages
-                       WHERE (sender_id = ? AND recipient_id = ?)
-                          OR (sender_id = ? AND recipient_id = ?)
+                       WHERE ((sender_id = ? AND recipient_id = ?)
+                          OR (sender_id = ? AND recipient_id = ?))
+                         AND created_at > ?
                        ORDER BY id DESC LIMIT ?
                    ) ORDER BY id ASC""",
-                (user["id"], other_id, other_id, user["id"], limit),
+                (user["id"], other_id, other_id, user["id"], cutoff, limit),
             ).fetchall()
         return {
             "ok": True,
             "with": _public_user(other, "friends"),
             "messages_per_day": "unlimited",
+            "message_ttl_hours": MESSAGE_TTL_SECONDS // 3600,
             "messages": [_message_view(r) for r in rows],
         }
     finally:
@@ -1618,22 +1691,27 @@ def conversations(authorization: str | None = Header(default=None)):
     user = _current_user(authorization)
     conn = _db()
     try:
+        cutoff = time.time() - MESSAGE_TTL_SECONDS
         rows = conn.execute(
             """SELECT f.id AS fid, u.*,
                       (SELECT body FROM messages m
-                        WHERE (m.sender_id = ? AND m.recipient_id = u.id)
-                           OR (m.sender_id = u.id AND m.recipient_id = ?)
+                        WHERE ((m.sender_id = ? AND m.recipient_id = u.id)
+                           OR (m.sender_id = u.id AND m.recipient_id = ?))
+                          AND m.created_at > ?
                         ORDER BY m.id DESC LIMIT 1) AS last_body,
                       (SELECT created_at FROM messages m
-                        WHERE (m.sender_id = ? AND m.recipient_id = u.id)
-                           OR (m.sender_id = u.id AND m.recipient_id = ?)
+                        WHERE ((m.sender_id = ? AND m.recipient_id = u.id)
+                           OR (m.sender_id = u.id AND m.recipient_id = ?))
+                          AND m.created_at > ?
                         ORDER BY m.id DESC LIMIT 1) AS last_at
                FROM friendships f
                JOIN users u ON u.id = CASE WHEN f.user_low = ? THEN f.user_high
                                            ELSE f.user_low END
                WHERE (f.user_low = ? OR f.user_high = ?) AND f.status = 'accepted'
                ORDER BY last_at DESC, u.username""",
-            (user["id"],) * 7,
+            (user["id"], user["id"], cutoff,
+             user["id"], user["id"], cutoff,
+             user["id"], user["id"], user["id"]),
         ).fetchall()
         out = []
         for r in rows:
@@ -1642,7 +1720,9 @@ def conversations(authorization: str | None = Header(default=None)):
             entry["last_message"] = r["last_body"]
             entry["last_at"] = r["last_at"]
             out.append(entry)
-        return {"ok": True, "conversations": out, "messages_per_day": "unlimited"}
+        return {"ok": True, "conversations": out,
+                "messages_per_day": "unlimited",
+                "message_ttl_hours": MESSAGE_TTL_SECONDS // 3600}
     finally:
         conn.close()
 
@@ -1658,7 +1738,12 @@ COMMUNITY_RULES = {
         "choose carefully, it can't be changed later; everything else is "
         "asked once at setup and edited only in your profile/settings. "
         "Chat is friends-only (after a request is accepted) "
-        "with unlimited messages per day. You can permanently delete your "
+        "with unlimited messages per day. Messages disappear after "
+        "24 hours: each message is deleted from the live database 24 "
+        "hours after it was sent, for both people (friends and accounts "
+        "remain; report/moderation metadata is kept without the deleted "
+        "message text, and screenshots cannot be recalled). You can "
+        "permanently delete your "
         "account and all its social data at any time from your profile "
         "(password + explicit confirmation); the username then becomes "
         "available again for a completely fresh start. These rules reduce "
@@ -1671,7 +1756,9 @@ COMMUNITY_RULES = {
         "share, and any contact off the platform."
     ),
     "allowed": [
-        "Kind conversation with accepted friends, from any region.",
+        "Kind conversation with accepted friends, from any region. "
+        "Messages disappear after 24 hours (deleted 24 hours after "
+        "sending, for both people).",
         "Text messages and GIFs chosen from the built-in Wersely GIF "
         "picker (original Wersely animated GIFs only).",
         "A short public bio and being listed in People — only if you "
@@ -1715,7 +1802,25 @@ COMMUNITY_RULES = {
         "blocked attempt is a strike; 3 strikes pause chat (1 hour, then "
         "24 hours, then 7 days). Severe violations pause chat immediately. "
         "The owner may mute or ban accounts and review reports. Automated "
-        "filtering is not perfect — please block and report anything it misses."
+        "filtering is not perfect — please block and report anything it misses. "
+        "Messages disappear after 24 hours, so report anything harmful "
+        "before it expires; report/moderation metadata (who, when, "
+        "category, strikes) is kept for safety without retaining the "
+        "deleted message text."
+    ),
+    "message_retention": (
+        "Messages disappear after 24 hours. Every text/GIF message is "
+        "deleted from the live database 24 hours after it was sent, for "
+        "both people; expired messages are never shown again, including "
+        "in conversation previews. Friends, accounts and consent-based "
+        "social exchanges remain. Report and moderation metadata (who, "
+        "when, category, strikes) is kept for safety, without the "
+        "deleted message text. Blocked messages are never stored. "
+        "Screenshots or copies outside Wersely cannot be recalled, and "
+        "host backups/snapshots, if the owner enabled them, may persist "
+        "until the provider rotates them. Chats are checked on the "
+        "server before delivery for safety, so they are not end-to-end "
+        "encrypted."
     ),
     "socialising_responsibility": (
         "Wersely provides safety tools — friends-only chat after a request "
@@ -1765,6 +1870,11 @@ COMMUNITY_RULES = {
         "your local law, whichever is higher.",
         "Accounts that break these rules may be muted, suspended or banned, "
         "and content may be removed, without notice where safety requires it.",
+        "Messages disappear after 24 hours: each message is deleted "
+        "from the live database 24 hours after it was sent, for both "
+        "people. Friends and accounts remain, and report/moderation "
+        "metadata is kept without the deleted message text. Screenshots "
+        "cannot be recalled.",
         "Account deletion is permanent and cannot be undone: your profile, "
         "bio, DP, friends and requests, blocks, chat messages (sent and "
         "received), consent exchanges, reports involving your account and "
@@ -1787,12 +1897,17 @@ COMMUNITY_RULES = {
         "shown to other users — only your DP sticker shows — and used only "
         "to choose your anime character reward pool and starter DP; never for ads, pricing "
         "or access; changeable and deletable anytime), "
-        "friendships, chat messages, reports, moderation categories (not "
-        "blocked message text), and exchange consent records. PDF documents "
+        "friendships, chat messages (Messages disappear after 24 hours: "
+        "each message is deleted from the live database 24 hours after "
+        "it was sent, for both people, and expired messages are never "
+        "shown again), reports and moderation categories (metadata kept "
+        "for safety, without deleted or blocked message text), and "
+        "exchange consent records. PDF documents "
         "are never stored. Blocked messages are not stored. Social data is "
         "kept until you delete your account (profile → Delete my account & "
         "all data; password + explicit confirmation; permanent, with the "
-        "cascade described in the Terms), the owner removes it, or the "
+        "cascade described in the Terms), chat messages reach 24 hours "
+        "old, the owner removes it, or the "
         "database is reset (see README for the hosting caveat). Deletion "
         "removes your data from the live database immediately; copies "
         "outside the app — host backups or snapshots if the owner enabled "
