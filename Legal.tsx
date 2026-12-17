@@ -1,11 +1,28 @@
 // Shared legal copy — used on dedicated pages and inside Friends.
 
+export function SocialResponsibilityNote() {
+  return (
+    <p className="mt-4 rounded-2xl border border-amber-200 bg-amber-50/80 px-4 py-3 text-sm leading-relaxed text-amber-950">
+      <strong>Your safety, your decisions:</strong> Wersely provides safety tools
+      (friends-only chat, server-side blocking, consent-based handle exchange,
+      block &amp; report) but <strong>cannot guarantee</strong> the identity,
+      behaviour or safety of any user, on or off Wersely — people may not be who
+      they claim to be. You are responsible for your own actions and decisions
+      when socialising: who you accept, what you share, whether you exchange
+      handles, and any contact off the platform. Never share your phone number,
+      password, OTP, money, bank details or home address. If anything feels
+      wrong, stop, block and report — and contact local authorities in an emergency.
+    </p>
+  );
+}
+
 export function RulesSection() {
   return (
 <section id="community-rules" className="mt-8 scroll-mt-24 rounded-2xl border border-ink/5 bg-white p-5 shadow-card">
   <h2 className="font-display text-2xl font-semibold tracking-tight">
     <span className="emoji-sway inline-block" aria-hidden>📜</span> Community Rules
   </h2>
+  <SocialResponsibilityNote />
   <div className="mt-4 grid gap-6 text-sm leading-relaxed text-ink/65 md:grid-cols-2">
     <div>
       <h3 className="font-semibold text-ink">✅ Allowed</h3>
@@ -63,9 +80,17 @@ export function TermsSection() {
       carefully, it can't be changed later. Reserved and look-alike
       (impersonating) names are refused. All other profile information is
       asked once at setup and edited only in your profile/settings.</li>
-    <li>You are responsible for what you send and for any interaction that moves
-      off Wersely. To the extent permitted by law, Wersely is not liable for
-      off-platform interactions between users.</li>
+    <li><strong>Socialising is your responsibility.</strong> Wersely provides
+      safety tools (friends-only chat, server-side blocking, consent-based
+      handle exchange, block &amp; report) but cannot guarantee the identity,
+      behaviour or safety of any user, on or off Wersely, and does not verify
+      identity. You are responsible for your own actions and decisions when
+      socialising — who you accept, what you share, whether you exchange
+      handles, and any contact off the platform — and for what you send.
+      Never share phone numbers, passwords, OTPs, money or your address;
+      block and report if anything feels wrong. To the extent permitted by
+      law, Wersely is not liable for other users’ actions or for interactions
+      that move off Wersely.</li>
     <li>Exchange socials records both users’ consent, timestamps and terms version.
       Either person can decline or revoke. Wersely does not verify identity.</li>
     <li>Only upload wallpapers and files you have the rights to use. Your content
@@ -113,7 +138,11 @@ export function PrivacySection() {
       account; deleting your account clears it too, so your next visit is a
       brand-new setup.</li>
     <li>Never share secrets in chat: even “private” chats can be screenshot by the
-      other person. Report anything unsafe.</li>
+      other person. Wersely cannot guarantee who another user really is or how
+      they will behave with anything you share, on or off the platform — you
+      are responsible for your socialising decisions, so never share phone
+      numbers, passwords, OTPs, money or your address, and block/report if
+      anything feels wrong.</li>
   </ul>
 </section>
   );

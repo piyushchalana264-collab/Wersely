@@ -560,7 +560,11 @@ export default function SocialPage() {
           blocked before delivery. Repeat violations pause chat. Want to connect elsewhere?
           Use <strong>Exchange socials</strong> in chat — handles are shared only if both
           of you agree. Automated filtering isn’t perfect, so block &amp; report are always
-          one tap away. <button type="button" onClick={() => document.getElementById('community-rules')?.scrollIntoView({ behavior: 'smooth' })} className="font-semibold underline">Community Rules</button>
+          one tap away. <strong>Wersely cannot guarantee</strong> any user’s identity,
+          behaviour or safety, on or off Wersely — you are responsible for your
+          own actions and decisions when socialising (who you accept, what you
+          share, any off-platform contact). Never share phone, password, OTP,
+          money or address; block &amp; report if anything feels wrong. <button type="button" onClick={() => document.getElementById('community-rules')?.scrollIntoView({ behavior: 'smooth' })} className="font-semibold underline">Community Rules</button>
         </p>
       </div>
 
@@ -683,6 +687,10 @@ export default function SocialPage() {
                   below. I understand phone numbers and personal/financial/ID
                   details are not allowed in chat, offensive or illegal content
                   is blocked, and my account can be muted or banned for violations.
+                  I also understand Wersely provides safety tools but cannot
+                  guarantee any user’s identity, behaviour or safety on or off
+                  Wersely, and I am responsible for my own actions and decisions
+                  when socialising.
                 </span>
               </label>
             )}
@@ -1013,8 +1021,9 @@ export default function SocialPage() {
                         className="mt-0.5 h-4 w-4 shrink-0 accent-[#b45309]" />
                       <span>
                         I understand sharing is my choice and responsibility, Wersely
-                        doesn’t verify identity, and I’ll never share phone, password,
-                        OTP, money or address. See{' '}
+                        doesn’t verify identity and cannot guarantee the other
+                        person’s behaviour or safety on or off Wersely, and I’ll
+                        never share phone, password, OTP, money or address. See{' '}
                         <button type="button" onClick={() => document.getElementById('community-rules')?.scrollIntoView({ behavior: 'smooth' })} className="font-semibold underline">Terms &amp; Conditions</button>.
                       </span>
                     </label>
@@ -1262,7 +1271,10 @@ export default function SocialPage() {
             <ul className="mt-4 space-y-1.5 rounded-2xl bg-white px-4 py-3 text-xs leading-relaxed text-ink/65">
               <li>✅ Only accept if you’re comfortable — it’s fully your choice.</li>
               <li>🚫 Never share phone numbers, passwords, OTPs, money or your address.</li>
-              <li>🪪 Wersely doesn’t verify anyone’s identity or handle.</li>
+              <li>🪪 Wersely doesn’t verify anyone’s identity or handle, and cannot
+                guarantee their behaviour or safety on or off Wersely.</li>
+              <li>🧭 You are responsible for your own decisions when socialising —
+                who you accept, what you share, and any off-platform contact.</li>
               <li>🛡️ You can decline, revoke later, block or report anytime.</li>
               <li>📜 Sharing is your responsibility under our{' '}
                 <button type="button" onClick={() => document.getElementById('community-rules')?.scrollIntoView({ behavior: 'smooth' })} className="font-semibold underline">Terms &amp; Conditions</button>.</li>
@@ -1277,7 +1289,7 @@ export default function SocialPage() {
               <input type="checkbox" checked={acceptTermsOk}
                 onChange={(e) => setAcceptTermsOk(e.target.checked)}
                 className="mt-0.5 h-4 w-4 shrink-0 accent-[#b45309]" />
-              <span>I understand and agree to the exchange safety terms above.</span>
+              <span>I understand and agree to the exchange safety terms above, and that socialising decisions are my responsibility.</span>
             </label>
             {chatError && <p role="alert" className="mt-3 rounded-xl bg-red-50 px-3.5 py-2.5 text-sm font-medium text-red-700">{chatError}</p>}
             <div className="mt-5 flex gap-2">

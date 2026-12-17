@@ -72,7 +72,7 @@ BURST_PER_MINUTE = int(os.getenv("SOCIAL_BURST_PER_MINUTE", "30"))
 SESSION_DAYS = int(os.getenv("SOCIAL_SESSION_DAYS", "30"))
 MUTE_DURATIONS = [3600, 86400, 7 * 86400]  # 1h, 24h, 7d (escalating)
 SEVERE_MUTE_SECONDS = int(os.getenv("SOCIAL_SEVERE_MUTE_DAYS", "30")) * 86400
-TERMS_VERSION = "2026-12-17.3"
+TERMS_VERSION = "2026-12-17.4"
 EXCHANGE_COOLDOWN_SECONDS = int(
     os.getenv("SOCIAL_EXCHANGE_COOLDOWN_HOURS", "24")) * 3600
 # Phone-linked messengers are deliberately excluded: handles only, never
@@ -1663,7 +1663,12 @@ COMMUNITY_RULES = {
         "(password + explicit confirmation); the username then becomes "
         "available again for a completely fresh start. These rules reduce "
         "risk; they are not a legal guarantee, and automated filtering is "
-        "not perfect."
+        "not perfect. Wersely provides safety tools (friends-only chat, "
+        "server-side blocking, consent-based handle exchange, block/report) "
+        "but cannot guarantee the identity, behaviour or safety of any "
+        "user, on or off Wersely. You are responsible for your own "
+        "actions and decisions when socialising: who you accept, what you "
+        "share, and any contact off the platform."
     ),
     "allowed": [
         "Kind conversation with accepted friends, from any region.",
@@ -1712,6 +1717,22 @@ COMMUNITY_RULES = {
         "The owner may mute or ban accounts and review reports. Automated "
         "filtering is not perfect — please block and report anything it misses."
     ),
+    "socialising_responsibility": (
+        "Wersely provides safety tools — friends-only chat after a request "
+        "is accepted, server-side blocking of offensive/personal-data/"
+        "illegal messages, consent-based handle exchange, and block/report "
+        "— but Wersely cannot guarantee the identity, behaviour or safety "
+        "of any user, on Wersely or anywhere else. People may not be who "
+        "they claim to be. You are responsible for your own actions and "
+        "decisions when socialising: who you accept as a friend, what you "
+        "share, whether you exchange handles, and any contact or meeting "
+        "off the platform. Never share your phone number, password, OTP, "
+        "money, bank details or home address. If anything feels wrong, "
+        "stop, block and report — and contact local authorities in an "
+        "emergency. To the extent permitted by law, Wersely is not "
+        "responsible for other users' actions or for interactions that "
+        "move off Wersely."
+    ),
     "exchange_socials": (
         "Handles are revealed only after both people accept, with the terms "
         "version and timestamps recorded as a consent record. Either person "
@@ -1719,16 +1740,27 @@ COMMUNITY_RULES = {
         "again). Wersely does not verify anyone's identity or handle. Sharing "
         "is your choice and your responsibility: only accept if you are "
         "comfortable, and never share phone numbers, passwords, OTPs, money "
-        "or your address off-platform either."
+        "or your address off-platform either. Wersely cannot guarantee "
+        "the other person's identity, behaviour or safety on or off the "
+        "platform; exchanging handles and any off-platform contact are "
+        "your decisions and your responsibility. Block and report if "
+        "anything feels wrong."
     ),
     "terms": [
         "Your username is permanent: it is selected once when you create "
         "your profile and cannot be changed afterwards, so friends can "
         "always recognise you and impersonation stays hard. Reserved and "
         "confusingly similar names are refused at creation.",
-        "You are responsible for what you send and for any interaction that "
-        "moves off Wersely. To the extent permitted by law, Wersely is not "
-        "liable for off-platform interactions between users.",
+        "You are responsible for your own actions and decisions when "
+        "socialising — who you accept, what you share, whether you "
+        "exchange handles, and any contact off Wersely — and for what you "
+        "send. Wersely provides safety tools but cannot guarantee the "
+        "identity, behaviour or safety of any user, on or off the "
+        "platform, and does not verify identity. Never share phone "
+        "numbers, passwords, OTPs, money or your address; block and "
+        "report if anything feels wrong. To the extent permitted by law, "
+        "Wersely is not liable for other users' actions or for "
+        "interactions that move off Wersely.",
         "You must be at least 13 years old, or the minimum age required by "
         "your local law, whichever is higher.",
         "Accounts that break these rules may be muted, suspended or banned, "
@@ -1769,7 +1801,12 @@ COMMUNITY_RULES = {
         "recalled by Wersely. 'Reset this device' clears only this "
         "browser's local profile, stickers/rank, wallpaper and recent "
         "tools; it does not delete your account. Never share secrets in "
-        "chat — even 'private' chats can be screenshot by the other person."
+        "chat — even 'private' chats can be screenshot by the other person. "
+        "Wersely cannot guarantee who another user really is or how they "
+        "will behave with anything you share, on or off the platform: "
+        "you are responsible for your socialising decisions, so never "
+        "share phone numbers, passwords, OTPs, money or your address, "
+        "and block/report if anything feels wrong."
     ),
     "copyright": (
         "Wersely's built-in content is original: the brand, interface, "
