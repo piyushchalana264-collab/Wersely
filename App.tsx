@@ -432,6 +432,12 @@ function FaqSection() {
           );
         })}
       </div>
+      <p className="mt-4 text-center text-sm text-ink/55">
+        Full safety wording lives in our{' '}
+        <a href="#/rules" className="font-semibold text-accent hover:underline">Community Rules</a>
+        {' '}and{' '}
+        <a href="#/terms" className="font-semibold text-accent hover:underline">Terms &amp; Conditions</a>.
+      </p>
     </section>
   );
 }
@@ -1891,7 +1897,7 @@ function LegalPage({ kind }: { kind: 'terms' | 'privacy' | 'rules' }) {
         ))}
       </nav>
       {kind === 'rules' && <RulesSection />}
-      {kind === 'terms' && <><TermsSection /><CopyrightSection /></>}
+      {kind === 'terms' && <><p className="mt-5 rounded-2xl border border-ink/5 bg-white p-4 text-sm text-ink/65 shadow-card">Friends &amp; Chat safety is covered in full in our <a href="#/rules" className="font-semibold text-accent hover:underline">Community Rules</a> — please read them together with these Terms.</p><TermsSection /><CopyrightSection /></>}
       {kind === 'privacy' && <PrivacySection />}
     </PageShell>
   );

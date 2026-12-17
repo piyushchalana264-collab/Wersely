@@ -1,5 +1,4 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { CopyrightSection, PrivacySection, RulesSection, TermsSection } from './Legal';
 import {
   Ban, Bell, Check, Flag, Loader2, MessageCircle, Mic, MicOff, Phone,
   PhoneOff, RotateCcw, Search, Send, ShieldCheck, Trash2, UserPlus,
@@ -3513,36 +3512,13 @@ export default function SocialPage() {
         PDF tools stay free without any profile; this is fully optional.
       </p>
 
-      <details className="group mt-5 rounded-2xl border border-emerald-200 bg-emerald-50/80 px-4 py-3 text-sm text-emerald-900">
-        <summary className="flex cursor-pointer list-none items-center gap-2.5 font-semibold [&::-webkit-details-marker]:hidden">
-          <ShieldCheck className="h-5 w-5 shrink-0 text-emerald-700" />
-          <span className="min-w-0 flex-1">Safe by design — blocked before delivery,
-            messages disappear after 24 hours, voice calls live.</span>
-          <span className="shrink-0 text-xs font-semibold text-emerald-800 underline">
-            <span className="group-open:hidden">How it works</span>
-            <span className="hidden group-open:inline">Hide</span>
-          </span>
-        </summary>
-        <p className="mt-2.5 leading-relaxed">
-          <strong>Safe by design:</strong> offensive content, phone numbers (any region),
-          emails, bank/OTP/ID details and illegal activity are detected on the server and
-          blocked before delivery. Repeat violations pause chat. <strong>Messages
-          disappear after 24 hours</strong> — deleted 24 hours after sending, for
-          both people (screenshots can’t be recalled). Want to connect elsewhere?
-          Use <strong>Exchange socials</strong> in chat — handles are shared only if both
-          of you agree. Accepted friends can also make <strong>audio-only voice
-          calls</strong> — peer-to-peer, never recorded or monitored by Wersely.
-          Plus reactions, listen-together original tracks, streaks/coins/
-          badges, a daily hard puzzle, anonymous compliments &amp; question
-          box, a 24-hour confessions wall, and team workspaces (no document
-          storage). Automated filtering isn’t perfect, so block &amp; report are always
-          one tap away. <strong>Wersely cannot guarantee</strong> any user’s identity,
-          behaviour or safety, on or off Wersely — you are responsible for your
-          own actions and decisions when socialising (who you accept, what you
-          share, any off-platform contact). Never share phone, password, OTP,
-          money or address; block &amp; report if anything feels wrong. <button type="button" onClick={() => document.getElementById('community-rules')?.scrollIntoView({ behavior: 'smooth' })} className="font-semibold underline">Community Rules</button>
-        </p>
-      </details>
+      <p className="mt-5 flex flex-wrap items-center gap-x-2 gap-y-1 rounded-2xl border border-emerald-200 bg-emerald-50/80 px-4 py-2.5 text-sm text-emerald-900">
+        <ShieldCheck className="h-4 w-4 shrink-0 text-emerald-700" aria-hidden />
+        <span>Safe by design — blocked before delivery, messages disappear after 24 hours, voice calls live.</span>
+        <a href="#/rules" className="font-semibold underline">Community Rules</a>
+        <span aria-hidden>·</span>
+        <a href="#/terms" className="font-semibold underline">Terms &amp; Conditions</a>
+      </p>
 
       {error && <p role="alert" className="mt-5 rounded-2xl border border-red-200 bg-red-50 px-4 py-3 text-sm font-medium text-red-700">{error}</p>}
       {notice && <p className="mt-5 rounded-2xl border border-accent/25 bg-accent-soft/60 px-4 py-3 text-sm font-medium text-ink/80">{notice}</p>}
@@ -3658,9 +3634,9 @@ export default function SocialPage() {
                   className="mt-0.5 h-4 w-4 shrink-0 accent-[#b45309]" />
                 <span>
                   I agree to the{' '}
-                  <button type="button" onClick={() => document.getElementById('community-rules')?.scrollIntoView({ behavior: 'smooth' })} className="font-semibold underline">
-                    Community Rules, Terms &amp; Conditions and Privacy note</button>{' '}
-                  below. I understand phone numbers and personal/financial/ID
+                  <a href="#/rules" className="font-semibold underline">Community Rules</a>,{' '}
+                  <a href="#/terms" className="font-semibold underline">Terms &amp; Conditions</a> and{' '}
+                  <a href="#/privacy" className="font-semibold underline">Privacy note</a>. I understand phone numbers and personal/financial/ID
                   details are not allowed in chat, offensive or illegal content
                   is blocked, messages disappear after 24 hours, and my account
                   can be muted or banned for violations.
@@ -4222,7 +4198,7 @@ export default function SocialPage() {
                         doesn’t verify identity and cannot guarantee the other
                         person’s behaviour or safety on or off Wersely, and I’ll
                         never share phone, password, OTP, money or address. See{' '}
-                        <button type="button" onClick={() => document.getElementById('community-rules')?.scrollIntoView({ behavior: 'smooth' })} className="font-semibold underline">Terms &amp; Conditions</button>.
+                        <a href="#/terms" className="font-semibold underline">Terms &amp; Conditions</a>.
                       </span>
                     </label>
                     <button type="submit" disabled={!exTermsOk || !exHandle.trim()} className={btnDark}>
@@ -4587,7 +4563,7 @@ export default function SocialPage() {
                 who you accept, what you share, and any off-platform contact.</li>
               <li>🛡️ You can decline, revoke later, block or report anytime.</li>
               <li>📜 Sharing is your responsibility under our{' '}
-                <button type="button" onClick={() => document.getElementById('community-rules')?.scrollIntoView({ behavior: 'smooth' })} className="font-semibold underline">Terms &amp; Conditions</button>.</li>
+                <a href="#/terms" className="font-semibold underline">Terms &amp; Conditions</a>.</li>
             </ul>
             <label className="mt-4 block">
               <span className="text-sm font-semibold">Your {pendingIncoming.platform} handle</span>
@@ -4619,10 +4595,11 @@ export default function SocialPage() {
         </div>
       )}
 
-      <RulesSection />
-      <TermsSection />
-      <PrivacySection />
-      <CopyrightSection />
+      <p className="mt-10 text-center text-xs text-ink/45">
+        <a href="#/rules" className="font-semibold hover:text-accent hover:underline">Community Rules</a>
+        {' · '}<a href="#/terms" className="font-semibold hover:text-accent hover:underline">Terms &amp; Conditions</a>
+        {' · '}<a href="#/privacy" className="font-semibold hover:text-accent hover:underline">Privacy</a>
+      </p>
     </main>
   );
 }

@@ -1,0 +1,15 @@
+import { readFileSync } from 'node:fs';
+const social = readFileSync(new URL('../frontend/src/Social.tsx', import.meta.url), 'utf8');
+const app = readFileSync(new URL('../frontend/src/App.tsx', import.meta.url), 'utf8');
+const legal = readFileSync(new URL('../frontend/src/Legal.tsx', import.meta.url), 'utf8');
+let pass=0, fail=0;
+const ok=(name,cond)=>{ cond?pass++:fail++; console.log((cond?'PASS':'FAIL')+' '+name); };
+ok('Friends has no big Rules/Terms/Privacy/Copyright sections', !/RulesSection|TermsSection|PrivacySection|CopyrightSection/.test(social));
+ok('Friends no scroll-to community block', !social.includes('community-rules'));
+ok('Friends small safety strip links rules+terms', social.includes('Safe by design — blocked before delivery') && social.includes('href="#/rules"') && social.includes('href="#/terms"'));
+ok('Rules own page route', app.includes("'#/rules': 'rules'") && app.includes("{kind === 'rules' && <RulesSection />}"));
+ok('Linked from Terms page', app.includes('Friends &amp; Chat safety is covered in full'));
+ok('Linked from FAQ', app.includes('Full safety wording lives in our'));
+ok('Linked from footer', (app.match(/href="#\/rules"/g)||[]).length>=3);
+ok('Full rules wording preserved in Legal', legal.includes('Community Rules') && legal.length>3000);
+console.log(`\n${pass} passed, ${fail} failed`); process.exit(fail?1:0);

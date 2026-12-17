@@ -39,9 +39,9 @@ check('chats tab has conversation list + groups shortcut',
   && social.includes('Group chats &amp; teams'));
 check('opening chat switches to Chats tab',
   (social.match(/setSection\('chats'\)/g) || []).length >= 2);
-check('safety banner collapsible, full wording kept',
-  social.includes('<details') && social.includes('How it works')
-  && social.includes('cannot guarantee'));
+check('safety strip small, full wording on Rules page',
+  social.includes('Safe by design — blocked before delivery')
+  && social.includes('href="#/rules"') && !social.includes('RulesSection'));
 check('search moved to People tab',
   social.includes('Find by username'));
 
