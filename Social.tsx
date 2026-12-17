@@ -316,6 +316,7 @@ export function SocialAlerts() {
   const [callNotice, setCallNotice] = useState('');
   const [now, setNow] = useState(Date.now());
   const prefsRef = useRef<AlertPrefs>(loadAlertPrefs());
+  const [prefs, setPrefs] = useState<AlertPrefs>(() => loadAlertPrefs());
   const seenRef = useRef<Map<number, number> | null>(null); // friendId -> last message id
   const seenGroupRef = useRef<Map<number, number> | null>(null); // groupId -> last message id
   const tokenRef = useRef<string | null>(null);
@@ -368,6 +369,7 @@ export function SocialAlerts() {
   useEffect(() => {
     const onPrefs = (e: Event) => {
       prefsRef.current = (e as CustomEvent<AlertPrefs>).detail;
+      setPrefs(prefsRef.current);
     };
     window.addEventListener('wersely-alert-prefs', onPrefs);
     const onEnd = () => { void endCall(); };
@@ -707,6 +709,17 @@ export function SocialAlerts() {
               rungRef.current = incoming.call_id;
               try { navigator.vibrate?.([200, 120, 200]); } catch { /* unsupported */ }
               if (prefsRef.current.sound) playChime();
+              if (document.hidden && 'Notification' in window
+                  && Notification.permission === 'granted') {
+                try {
+                  const note = new Notification(
+                    `Incoming voice call · ${incoming.from.username}`, {
+                      body: 'Tap to return to Wersely and answer.',
+                      tag: `wersely-call-${incoming.call_id}`,
+                    });
+                  note.onclick = () => { window.focus(); note.close(); };
+                } catch { /* best-effort */ }
+              }
             }
           }
         } else if (callRef.current?.phase === 'incoming'
@@ -776,6 +789,23 @@ export function SocialAlerts() {
     return () => { alive = false; window.clearInterval(id); };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [call?.id, call?.phase]);
+
+  // Ringing loop while an incoming call waits: repeat vibration and,
+  // if the sound toggle is on, a gentle ringtone. Stops the moment the
+  // call is accepted, declined or stops ringing.
+  useEffect(() => {
+    if (call?.phase !== 'incoming' || call.busy) return;
+    const ring = () => {
+      try { navigator.vibrate?.([250, 120, 250]); } catch { /* unsupported */ }
+      if (prefsRef.current.sound) playChime();
+    };
+    ring();
+    const id = window.setInterval(ring, 2600);
+    return () => {
+      window.clearInterval(id);
+      try { navigator.vibrate?.(0); } catch { /* unsupported */ }
+    };
+  }, [call?.phase, call?.busy, call?.id]);
 
   // Timer tick + hang up cleanly if the tab closes mid-call.
   useEffect(() => {
@@ -880,18 +910,66 @@ export function SocialAlerts() {
         )}
       </div>
 
-      {call && (
+      {call?.phase === 'incoming' && (
+        <div className="fixed inset-0 z-[90] grid place-items-center bg-ink/60 p-5 backdrop-blur-sm">
+          <div role="alertdialog" aria-modal="true"
+            aria-label={`Incoming voice call from ${call.peer.username}`}
+            className="celebration-pop w-full max-w-sm rounded-3xl bg-white p-6 text-center shadow-lift">
+            <div className="relative mx-auto w-fit">
+              <span aria-hidden
+                className="absolute inset-0 animate-ping rounded-full bg-emerald-400/40" />
+              <span aria-hidden
+                className="absolute -inset-3 animate-pulse rounded-full border-2 border-emerald-300/70" />
+              <span className="relative block">
+                <UserAvatar user={call.peer} size="h-24 w-24 text-3xl" />
+              </span>
+            </div>
+            <p className="mt-5 truncate font-display text-2xl font-semibold">
+              {call.peer.username}
+              <VerifiedBadge tier={call.peer.premium_tier} />
+            </p>
+            <p className="mt-1 text-sm font-medium text-ink/55" aria-live="assertive">
+              📞 Incoming voice call…
+            </p>
+            <p className="mt-2 text-[11px] leading-relaxed text-ink/45">
+              Audio-only, friends-only, peer-to-peer. Wersely never records
+              or monitors calls.
+            </p>
+            <div className="mt-5 flex gap-3">
+              <button type="button" disabled={call.busy} onClick={declineCall}
+                className="flex min-h-[56px] flex-1 items-center justify-center gap-2 rounded-full bg-red-600 py-3 text-base font-bold text-white shadow transition hover:bg-red-700 active:scale-95 disabled:opacity-50">
+                <PhoneOff className="h-5 w-5" /> Decline
+              </button>
+              <button type="button" disabled={call.busy} onClick={acceptCall}
+                className="flex min-h-[56px] flex-1 animate-pulse items-center justify-center gap-2 rounded-full bg-emerald-600 py-3 text-base font-bold text-white shadow transition hover:bg-emerald-700 active:scale-95 disabled:animate-none disabled:opacity-50">
+                {call.busy
+                  ? <Loader2 className="h-5 w-5 animate-spin" />
+                  : <Phone className="h-5 w-5" />}
+                Accept
+              </button>
+            </div>
+            <button type="button" aria-pressed={prefs.sound}
+              onClick={() => {
+                const next = { ...prefs, sound: !prefs.sound };
+                saveAlertPrefs(next);
+                if (next.sound) playChime();
+              }}
+              className="mt-4 inline-flex min-h-[44px] items-center gap-1.5 rounded-full px-3 py-1.5 text-xs font-semibold text-ink/55 transition hover:text-ink">
+              {prefs.sound ? '🔊 Ring sound on' : '🔇 Ring sound off — tap to turn on'}
+            </button>
+          </div>
+        </div>
+      )}
+
+      {call && call.phase !== 'incoming' && (
         <div role="dialog" aria-modal="false"
-          aria-label={call.phase === 'incoming'
-            ? `Incoming voice call from ${call.peer.username}`
-            : `Voice call with ${call.peer.username}`}
+          aria-label={`Voice call with ${call.peer.username}`}
           className="celebration-pop fixed bottom-4 left-1/2 z-[80] w-[min(94vw,380px)] -translate-x-1/2 rounded-3xl border border-ink/10 bg-white p-5 shadow-lift sm:bottom-6">
           <div className="flex items-center gap-3">
             <UserAvatar user={call.peer} size="h-14 w-14" />
             <div className="min-w-0 flex-1">
               <p className="truncate font-display text-xl font-semibold">{call.peer.username}</p>
               <p className="text-sm text-ink/55">
-                {call.phase === 'incoming' && '📞 Incoming voice call…'}
                 {call.phase === 'calling' && (call.busy ? 'Connecting…' : 'Calling… ringing up to 45 seconds')}
                 {call.phase === 'active' && (
                   <>Voice call · {formatCallTime(now - (call.startedAt || now))}
@@ -905,32 +983,18 @@ export function SocialAlerts() {
             monitors calls — you’re responsible for what you say; end, block
             &amp; report if anything feels wrong.
           </p>
-          {call.phase === 'incoming' ? (
-            <div className="mt-4 flex gap-2">
-              <button type="button" disabled={call.busy} onClick={acceptCall}
-                className="flex min-h-[48px] flex-1 items-center justify-center gap-2 rounded-full bg-emerald-600 py-2.5 text-sm font-semibold text-white transition hover:bg-emerald-700 active:scale-95 disabled:opacity-50">
-                {call.busy ? <Loader2 className="h-4 w-4 animate-spin" /> : <Phone className="h-4 w-4" />}
-                Accept
-              </button>
-              <button type="button" disabled={call.busy} onClick={declineCall}
-                className="flex min-h-[48px] flex-1 items-center justify-center gap-2 rounded-full bg-red-600 py-2.5 text-sm font-semibold text-white transition hover:bg-red-700 active:scale-95 disabled:opacity-50">
-                <PhoneOff className="h-4 w-4" /> Decline
-              </button>
-            </div>
-          ) : (
-            <div className="mt-4 flex gap-2">
-              <button type="button" onClick={toggleMute} disabled={call.phase !== 'active'}
-                aria-pressed={call.muted}
-                className="flex min-h-[48px] flex-1 items-center justify-center gap-2 rounded-full border border-ink/15 bg-white py-2.5 text-sm font-semibold transition hover:border-accent active:scale-95 disabled:opacity-50">
-                {call.muted ? <MicOff className="h-4 w-4" /> : <Mic className="h-4 w-4" />}
-                {call.muted ? 'Unmute' : 'Mute'}
-              </button>
-              <button type="button" onClick={() => void endCall('Call ended.')}
-                className="flex min-h-[48px] flex-1 items-center justify-center gap-2 rounded-full bg-red-600 py-2.5 text-sm font-semibold text-white transition hover:bg-red-700 active:scale-95">
-                <PhoneOff className="h-4 w-4" /> End call
-              </button>
-            </div>
-          )}
+          <div className="mt-4 flex gap-2">
+            <button type="button" onClick={toggleMute} disabled={call.phase !== 'active'}
+              aria-pressed={call.muted}
+              className="flex min-h-[48px] flex-1 items-center justify-center gap-2 rounded-full border border-ink/15 bg-white py-2.5 text-sm font-semibold transition hover:border-accent active:scale-95 disabled:opacity-50">
+              {call.muted ? <MicOff className="h-4 w-4" /> : <Mic className="h-4 w-4" />}
+              {call.muted ? 'Unmute' : 'Mute'}
+            </button>
+            <button type="button" onClick={() => void endCall('Call ended.')}
+              className="flex min-h-[48px] flex-1 items-center justify-center gap-2 rounded-full bg-red-600 py-2.5 text-sm font-semibold text-white transition hover:bg-red-700 active:scale-95">
+              <PhoneOff className="h-4 w-4" /> End call
+            </button>
+          </div>
         </div>
       )}
     </>
@@ -2968,6 +3032,12 @@ export default function SocialPage() {
   const [showReset, setShowReset] = useState(false);
   const [alertPrefs, setAlertPrefs] = useState<AlertPrefs>(() => loadAlertPrefs());
   const [askUser, setAskUser] = useState<SocialUser | null>(null);
+  // Friends page organisation: one calm section at a time instead of
+  // every feature stacked in a single long column. Panels stay mounted
+  // (hidden) so chat, calls, listen sessions and drafts never reset
+  // when switching tabs.
+  const [section, setSection] = useState<
+    'chats' | 'friends' | 'people' | 'groups' | 'play' | 'more'>('chats');
   const [askText, setAskText] = useState('');
   const [askMsg, setAskMsg] = useState('');
   const [publicQA, setPublicQA] = useState<AnonQuestion[]>([]);
@@ -3260,6 +3330,7 @@ export default function SocialPage() {
   useEffect(() => {
     if (!me) return;
     const open = (user: SocialUser) => {
+      setSection('chats');
       setChatWith(user);
       setMessages([]);
       setExchanges([]);
@@ -3280,6 +3351,7 @@ export default function SocialPage() {
   }, [me]);
 
   const openChat = (friend: SocialUser) => {
+    setSection('chats');
     setChatWith(friend);
     setMessages([]);
     setExchanges([]);
@@ -3441,9 +3513,17 @@ export default function SocialPage() {
         PDF tools stay free without any profile; this is fully optional.
       </p>
 
-      <div className="mt-5 flex gap-3 rounded-2xl border border-emerald-200 bg-emerald-50/80 px-4 py-3 text-sm text-emerald-900">
-        <ShieldCheck className="mt-0.5 h-5 w-5 shrink-0 text-emerald-700" />
-        <p>
+      <details className="group mt-5 rounded-2xl border border-emerald-200 bg-emerald-50/80 px-4 py-3 text-sm text-emerald-900">
+        <summary className="flex cursor-pointer list-none items-center gap-2.5 font-semibold [&::-webkit-details-marker]:hidden">
+          <ShieldCheck className="h-5 w-5 shrink-0 text-emerald-700" />
+          <span className="min-w-0 flex-1">Safe by design — blocked before delivery,
+            messages disappear after 24 hours, voice calls live.</span>
+          <span className="shrink-0 text-xs font-semibold text-emerald-800 underline">
+            <span className="group-open:hidden">How it works</span>
+            <span className="hidden group-open:inline">Hide</span>
+          </span>
+        </summary>
+        <p className="mt-2.5 leading-relaxed">
           <strong>Safe by design:</strong> offensive content, phone numbers (any region),
           emails, bank/OTP/ID details and illegal activity are detected on the server and
           blocked before delivery. Repeat violations pause chat. <strong>Messages
@@ -3462,7 +3542,7 @@ export default function SocialPage() {
           share, any off-platform contact). Never share phone, password, OTP,
           money or address; block &amp; report if anything feels wrong. <button type="button" onClick={() => document.getElementById('community-rules')?.scrollIntoView({ behavior: 'smooth' })} className="font-semibold underline">Community Rules</button>
         </p>
-      </div>
+      </details>
 
       {error && <p role="alert" className="mt-5 rounded-2xl border border-red-200 bg-red-50 px-4 py-3 text-sm font-medium text-red-700">{error}</p>}
       {notice && <p className="mt-5 rounded-2xl border border-accent/25 bg-accent-soft/60 px-4 py-3 text-sm font-medium text-ink/80">{notice}</p>}
@@ -3611,8 +3691,103 @@ export default function SocialPage() {
           </p>
         </section>
       ) : (
-        <div className="mt-6 grid gap-4 lg:grid-cols-[0.95fr_1.05fr]">
-          <div className="space-y-4">
+        <div className="mt-5">
+          <nav aria-label="Friends sections" role="tablist"
+            className="sticky top-16 z-30 -mx-1 overflow-x-auto px-1 py-1 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+            <div className="flex min-w-max gap-1 rounded-full border border-ink/10 bg-white/90 p-1 shadow-card backdrop-blur">
+              {([
+                ['chats', '💬', 'Chats'],
+                ['friends', '🤝', 'Friends'],
+                ['people', '👋', 'People'],
+                ['groups', '👥', 'Groups'],
+                ['play', '🎮', 'Play'],
+                ['more', '⚙️', 'More'],
+              ] as const).map(([id, icon, label]) => (
+                <button key={id} type="button" role="tab"
+                  aria-selected={section === id}
+                  onClick={() => setSection(id)}
+                  className={`relative inline-flex min-h-[44px] items-center gap-1.5 rounded-full px-4 py-2 text-sm font-semibold transition active:scale-95 ${
+                    section === id
+                      ? 'bg-ink text-paper shadow'
+                      : 'text-ink/55 hover:bg-paper hover:text-ink'}`}>
+                  <span aria-hidden>{icon}</span> {label}
+                  {id === 'friends' && incoming.length > 0 && (
+                    <span aria-label={`${incoming.length} friend requests`}
+                      className="grid h-5 min-w-5 place-items-center rounded-full bg-accent px-1 text-[11px] font-bold text-white">
+                      {incoming.length}
+                    </span>
+                  )}
+                </button>
+              ))}
+            </div>
+          </nav>
+          <p className="mt-2 px-1 text-xs text-ink/45" aria-live="polite">
+            {section === 'chats' && 'Your conversations — unlimited, gone after 24 hours.'}
+            {section === 'friends' && 'Requests, friends and blocked people, in one place.'}
+            {section === 'people' && 'Find people open to friends, from any region.'}
+            {section === 'groups' && 'Group chats and team workspaces.'}
+            {section === 'play' && 'Streaks, coins, puzzle, compliments, questions and confessions.'}
+            {section === 'more' && 'Your profile, alerts, reviews and account choices.'}
+          </p>
+
+          <div className={section === 'chats'
+            ? 'mt-3 grid items-start gap-4 lg:grid-cols-[0.85fr_1.15fr]'
+            : 'mt-3'}>
+          <div className={`min-w-0 space-y-4 ${
+            section === 'play' ? 'mx-auto w-full max-w-5xl'
+            : section === 'chats' ? '' : 'mx-auto w-full max-w-3xl'}`}>
+
+            <div hidden={section !== 'chats'}>
+              <section aria-label="Your chats"
+                className="rounded-2xl border border-ink/5 bg-white p-4 shadow-card">
+                <h2 className="font-display text-lg font-semibold">Chats</h2>
+                {incoming.length > 0 && (
+                  <button type="button" onClick={() => setSection('friends')}
+                    className="mt-2.5 flex w-full items-center gap-2 rounded-xl bg-accent-soft/60 px-3.5 py-2.5 text-left text-sm font-semibold text-ink/80 transition hover:bg-accent-soft">
+                    🤝 {incoming.length} friend {incoming.length === 1 ? 'request' : 'requests'} waiting
+                    <span className="ml-auto" aria-hidden>›</span>
+                  </button>
+                )}
+                {friends.length === 0 ? (
+                  <div className="mt-2.5 text-sm leading-relaxed text-ink/55">
+                    <p>No chats yet — add a friend first, chat opens once they accept.</p>
+                    <button type="button" className={`${btnDark} mt-3`}
+                      onClick={() => setSection('people')}>
+                      <UserPlus className="h-3.5 w-3.5" /> Find people
+                    </button>
+                  </div>
+                ) : (
+                  <ul className="mt-2.5 space-y-1.5">
+                    {friends.map((u) => (
+                      <li key={u.id}>
+                        <button type="button" onClick={() => openChat(u)}
+                          aria-current={chatWith?.id === u.id || undefined}
+                          className={`flex w-full items-center gap-3 rounded-xl px-3 py-2.5 text-left transition active:scale-[0.99] ${
+                            chatWith?.id === u.id
+                              ? 'bg-ink text-paper shadow'
+                              : 'hover:bg-paper'}`}>
+                          <UserAvatar user={u} size="h-10 w-10" />
+                          <span className="min-w-0 flex-1">
+                            <span className="block truncate text-sm font-semibold">{u.username}</span>
+                            <span className={`block truncate text-xs ${
+                              chatWith?.id === u.id ? 'text-paper/60' : 'text-ink/45'}`}>
+                              {u.bio || 'Tap to chat · voice call inside'}
+                            </span>
+                          </span>
+                          <MessageCircle className="h-4 w-4 shrink-0 opacity-50" aria-hidden />
+                        </button>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+                <button type="button" onClick={() => setSection('groups')}
+                  className="mt-3 flex w-full items-center gap-2 rounded-xl border border-dashed border-ink/15 px-3.5 py-2.5 text-left text-sm font-semibold text-ink/65 transition hover:border-accent hover:text-ink">
+                  👥 Group chats &amp; teams <span className="ml-auto" aria-hidden>›</span>
+                </button>
+              </section>
+            </div>
+
+            <div hidden={section !== 'more'}>
             <section className="rounded-2xl border border-ink/5 bg-white p-4 shadow-card">
               <div className="flex items-center gap-3">
                 <UserAvatar user={me} size="h-12 w-12" />
@@ -3763,49 +3938,36 @@ export default function SocialPage() {
                   )}
                 </div>
               </div>
-              <form className="mt-4 flex gap-2" onSubmit={(e) => { e.preventDefault(); search(); }}>
-                <label className="relative min-w-0 flex-1">
-                  <Search className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-ink/35" />
-                  <input value={query} onChange={(e) => setQuery(e.target.value)}
-                    placeholder="Search username, any region…"
-                    aria-label="Search username"
-                    className="w-full rounded-full border border-ink/10 py-2.5 pl-10 pr-4 text-sm outline-none focus:border-accent" />
-                </label>
-                <button type="submit" className={btnDark}>Search</button>
-              </form>
-              {results.length > 0 && (
-                <ul className="mt-4 space-y-2">
-                  {results.map((u) => (
-                    <UserRow key={u.id} user={u}>
-                      {u.relationship === 'friends' && (
-                        <button type="button" className={btnDark} onClick={() => openChat(u)}>
-                          <MessageCircle className="h-3.5 w-3.5" /> Chat
-                        </button>
-                      )}
-                      {u.relationship === 'none' && (
-                        <button type="button" className={btnDark}
-                          onClick={() => act(() => api('/api/social/friends/request', {
-                            method: 'POST', body: JSON.stringify({ user_id: u.id }),
-                          }))}>
-                          <UserPlus className="h-3.5 w-3.5" /> Add friend
-                        </button>
-                      )}
-                      {u.relationship === 'request_sent' && <span className="text-xs font-semibold text-ink/45">Request sent ✓</span>}
-                      {u.relationship === 'request_received' && <span className="text-xs font-semibold text-accent">Sent you a request ↓</span>}
-                      {u.relationship === 'blocked' && <span className="text-xs font-semibold text-ink/45">Blocked</span>}
-                    </UserRow>
-                  ))}
-                </ul>
-              )}
             </section>
 
-            <GroupsPanel me={me} friends={friends} />
-            <GamePanel me={me} />
-            <PuzzlePanel />
-            <ComplimentsPanel friends={friends} />
-            <QuestionsPanel me={me} onMe={setMe} />
-            <ConfessionsPanel />
-            <TeamsPanel me={me} />
+            </div>
+
+            <div hidden={section !== 'groups'} className="space-y-4">
+              <GroupsPanel me={me} friends={friends} />
+              <TeamsPanel me={me} />
+            </div>
+
+            <div hidden={section !== 'play'}
+              className="grid items-start gap-4 md:grid-cols-2">
+              <GamePanel me={me} />
+              <PuzzlePanel />
+              <ComplimentsPanel friends={friends} />
+              <QuestionsPanel me={me} onMe={setMe} />
+              <ConfessionsPanel />
+            </div>
+
+            <div hidden={section !== 'more'} className="space-y-4">
+              <section aria-label="Reviews"
+                className="rounded-2xl border border-ink/5 bg-white p-4 shadow-card">
+                <h2 className="font-display text-lg font-semibold">⭐ Reviews</h2>
+                <p className="mt-1 text-sm leading-relaxed text-ink/55">
+                  Real reviews from signed-in users live on the homepage —
+                  read them, or leave your own honest one.
+                </p>
+                <a href="#/" className={`${btnDark} mt-3 inline-flex`}>
+                  Read / write a review
+                </a>
+              </section>
 
             <section aria-label="Account danger zone"
               className="rounded-2xl border border-red-200 bg-red-50/60 p-4">
@@ -3830,6 +3992,47 @@ export default function SocialPage() {
                 </button>
               </div>
             </section>
+            </div>
+
+            <div hidden={section !== 'people'} className="space-y-4">
+              <section aria-label="Search people by username"
+                className="rounded-2xl border border-ink/5 bg-white p-4 shadow-card">
+                <h2 className="font-display text-lg font-semibold">Find by username</h2>
+            <form className="mt-4 flex gap-2" onSubmit={(e) => { e.preventDefault(); search(); }}>
+              <label className="relative min-w-0 flex-1">
+                <Search className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-ink/35" />
+                <input value={query} onChange={(e) => setQuery(e.target.value)}
+                  placeholder="Search username, any region…"
+                  aria-label="Search username"
+                  className="w-full rounded-full border border-ink/10 py-2.5 pl-10 pr-4 text-sm outline-none focus:border-accent" />
+              </label>
+              <button type="submit" className={btnDark}>Search</button>
+            </form>
+            {results.length > 0 && (
+              <ul className="mt-4 space-y-2">
+                {results.map((u) => (
+                  <UserRow key={u.id} user={u}>
+                    {u.relationship === 'friends' && (
+                      <button type="button" className={btnDark} onClick={() => openChat(u)}>
+                        <MessageCircle className="h-3.5 w-3.5" /> Chat
+                      </button>
+                    )}
+                    {u.relationship === 'none' && (
+                      <button type="button" className={btnDark}
+                        onClick={() => act(() => api('/api/social/friends/request', {
+                          method: 'POST', body: JSON.stringify({ user_id: u.id }),
+                        }))}>
+                        <UserPlus className="h-3.5 w-3.5" /> Add friend
+                      </button>
+                    )}
+                    {u.relationship === 'request_sent' && <span className="text-xs font-semibold text-ink/45">Request sent ✓</span>}
+                    {u.relationship === 'request_received' && <span className="text-xs font-semibold text-accent">Sent you a request ↓</span>}
+                    {u.relationship === 'blocked' && <span className="text-xs font-semibold text-ink/45">Blocked</span>}
+                  </UserRow>
+                ))}
+              </ul>
+            )}
+              </section>
 
             <section aria-label="People open to add friends">
               <div className="flex flex-wrap items-center justify-between gap-2">
@@ -3878,6 +4081,9 @@ export default function SocialPage() {
               )}
             </section>
 
+            </div>
+
+            <div hidden={section !== 'friends'} className="space-y-4">
             {incoming.length > 0 && (
               <section aria-label="Incoming friend requests">
                 <h2 className="font-display text-xl font-semibold">Friend requests ({incoming.length})</h2>
@@ -3952,9 +4158,12 @@ export default function SocialPage() {
                 </div>
               )}
             </section>
+            </div>
           </div>
 
-          <section aria-label="Chat" className="wersely-chat flex min-h-[480px] flex-col overflow-hidden rounded-3xl border border-ink/5 bg-white shadow-card lg:sticky lg:top-24 lg:max-h-[calc(100dvh-8rem)]">
+          <section aria-label="Chat" hidden={section !== 'chats'}
+            className={`wersely-chat min-h-[480px] flex-col overflow-hidden rounded-3xl border border-ink/5 bg-white shadow-card lg:sticky lg:top-32 lg:max-h-[calc(100dvh-9rem)] ${
+              section === 'chats' ? 'flex' : 'hidden'}`}>
             {chatWith ? (
               <>
                 <header className="flex items-center gap-3 border-b border-ink/5 px-5 py-4">
@@ -4182,6 +4391,7 @@ export default function SocialPage() {
               </div>
             )}
           </section>
+          </div>
         </div>
       )}
     
