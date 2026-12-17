@@ -1466,8 +1466,9 @@ function ComplimentsPanel({ friends }: { friends: SocialUser[] }) {
 interface AnonQuestion { id: number; question: string;
   answer: string | null; status: string; reported?: boolean }
 
-function QuestionsPanel({ me, onMe }: {
+function QuestionsPanel({ me, onMe, people, onAsk }: {
   me: SocialUser; onMe: (u: SocialUser) => void;
+  people: SocialUser[]; onAsk: (u: SocialUser) => void;
 }) {
   const [questions, setQuestions] = useState<AnonQuestion[]>([]);
   const [answers, setAnswers] = useState<Record<number, string>>({});
@@ -1520,6 +1521,22 @@ function QuestionsPanel({ me, onMe }: {
         </span>
       </label>
       {msg && <p role="status" className="mt-2 text-sm font-medium text-accent">{msg}</p>}
+      {people.some((u) => u.anon_questions_open) && (
+        <div className="mt-3 rounded-2xl bg-paper px-3.5 py-3">
+          <p className="text-sm font-semibold">Ask someone anonymously</p>
+          <ul className="mt-2 space-y-1.5">
+            {people.filter((u) => u.anon_questions_open).map((u) => (
+              <li key={u.id} className="flex items-center gap-2.5">
+                <UserAvatar user={u} size="h-8 w-8" />
+                <span className="min-w-0 flex-1 truncate text-sm font-medium">{u.username}</span>
+                <button type="button" className={btnLight} onClick={() => onAsk(u)}>
+                  ❓ Ask anonymously
+                </button>
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
       <ul className="mt-3 space-y-2">
         {questions.map((q) => (
           <li key={q.id} className="rounded-2xl bg-paper px-3.5 py-3">
@@ -1805,7 +1822,7 @@ function TeamsPanel({ me }: { me: SocialUser }) {
                 <span className="min-w-0 flex-1 truncate font-medium">
                   {m.username}
                   <span className="ml-1.5 text-xs text-ink/45">
-                    {m.role} · 🔥{m.streak_days} · 🧲{m.merges}
+                    {m.role} · 🧲{m.merges} merges
                   </span>
                 </span>
                 {team.owner_id === me.id && m.id !== me.id && (
@@ -3036,7 +3053,7 @@ export default function SocialPage() {
   // (hidden) so chat, calls, listen sessions and drafts never reset
   // when switching tabs.
   const [section, setSection] = useState<
-    'chats' | 'friends' | 'people' | 'groups' | 'play' | 'more'>('chats');
+    'chats' | 'play' | 'more'>('chats');
   const [askText, setAskText] = useState('');
   const [askMsg, setAskMsg] = useState('');
   const [publicQA, setPublicQA] = useState<AnonQuestion[]>([]);
@@ -3656,9 +3673,6 @@ export default function SocialPage() {
           <p className="mt-4 text-center text-xs text-ink/45">
             Your sticker DP from the homepage comes with you. <span className="emoji-float inline-block" aria-hidden>🎴</span>
           </p>
-          <div className="mt-5 text-left">
-            <GamePanel me={null} />
-          </div>
           <p className="mt-3 text-center">
             <button type="button" onClick={() => setShowReset(true)}
               className="inline-flex min-h-[44px] items-center gap-1.5 rounded-full px-3 py-1.5 text-xs font-semibold text-ink/50 transition hover:text-red-600">
@@ -3673,9 +3687,6 @@ export default function SocialPage() {
             <div className="flex min-w-max gap-1 rounded-full border border-ink/10 bg-white/90 p-1 shadow-card backdrop-blur">
               {([
                 ['chats', '💬', 'Chats'],
-                ['friends', '🤝', 'Friends'],
-                ['people', '👋', 'People'],
-                ['groups', '👥', 'Groups'],
                 ['play', '🎮', 'Play'],
                 ['more', '⚙️', 'More'],
               ] as const).map(([id, icon, label]) => (
@@ -3687,7 +3698,7 @@ export default function SocialPage() {
                       ? 'bg-ink text-paper shadow'
                       : 'text-ink/55 hover:bg-paper hover:text-ink'}`}>
                   <span aria-hidden>{icon}</span> {label}
-                  {id === 'friends' && incoming.length > 0 && (
+                  {id === 'chats' && incoming.length > 0 && (
                     <span aria-label={`${incoming.length} friend requests`}
                       className="grid h-5 min-w-5 place-items-center rounded-full bg-accent px-1 text-[11px] font-bold text-white">
                       {incoming.length}
@@ -3698,10 +3709,7 @@ export default function SocialPage() {
             </div>
           </nav>
           <p className="mt-2 px-1 text-xs text-ink/45" aria-live="polite">
-            {section === 'chats' && 'Your conversations — unlimited, gone after 24 hours.'}
-            {section === 'friends' && 'Requests, friends and blocked people, in one place.'}
-            {section === 'people' && 'Find people open to friends, from any region.'}
-            {section === 'groups' && 'Group chats and team workspaces.'}
+            {section === 'chats' && 'Conversations, friends, people, groups and teams — unlimited, gone after 24 hours.'}
             {section === 'play' && 'Streaks, coins, puzzle, compliments, questions and confessions.'}
             {section === 'more' && 'Your profile, alerts, reviews and account choices.'}
           </p>
@@ -3717,20 +3725,9 @@ export default function SocialPage() {
               <section aria-label="Your chats"
                 className="rounded-2xl border border-ink/5 bg-white p-4 shadow-card">
                 <h2 className="font-display text-lg font-semibold">Chats</h2>
-                {incoming.length > 0 && (
-                  <button type="button" onClick={() => setSection('friends')}
-                    className="mt-2.5 flex w-full items-center gap-2 rounded-xl bg-accent-soft/60 px-3.5 py-2.5 text-left text-sm font-semibold text-ink/80 transition hover:bg-accent-soft">
-                    🤝 {incoming.length} friend {incoming.length === 1 ? 'request' : 'requests'} waiting
-                    <span className="ml-auto" aria-hidden>›</span>
-                  </button>
-                )}
                 {friends.length === 0 ? (
                   <div className="mt-2.5 text-sm leading-relaxed text-ink/55">
-                    <p>No chats yet — add a friend first, chat opens once they accept.</p>
-                    <button type="button" className={`${btnDark} mt-3`}
-                      onClick={() => setSection('people')}>
-                      <UserPlus className="h-3.5 w-3.5" /> Find people
-                    </button>
+                    <p>No chats yet — add a friend below first; chat opens once they accept.</p>
                   </div>
                 ) : (
                   <ul className="mt-2.5 space-y-1.5">
@@ -3756,10 +3753,6 @@ export default function SocialPage() {
                     ))}
                   </ul>
                 )}
-                <button type="button" onClick={() => setSection('groups')}
-                  className="mt-3 flex w-full items-center gap-2 rounded-xl border border-dashed border-ink/15 px-3.5 py-2.5 text-left text-sm font-semibold text-ink/65 transition hover:border-accent hover:text-ink">
-                  👥 Group chats &amp; teams <span className="ml-auto" aria-hidden>›</span>
-                </button>
               </section>
             </div>
 
@@ -3918,17 +3911,13 @@ export default function SocialPage() {
 
             </div>
 
-            <div hidden={section !== 'groups'} className="space-y-4">
-              <GroupsPanel me={me} friends={friends} />
-              <TeamsPanel me={me} />
-            </div>
-
             <div hidden={section !== 'play'}
               className="grid items-start gap-4 md:grid-cols-2">
               <GamePanel me={me} />
               <PuzzlePanel />
               <ComplimentsPanel friends={friends} />
-              <QuestionsPanel me={me} onMe={setMe} />
+              <QuestionsPanel me={me} onMe={setMe} people={people}
+                onAsk={(u) => { setAskUser(u); setAskText(''); setAskMsg(''); setPublicQA([]); }} />
               <ConfessionsPanel />
             </div>
 
@@ -3970,7 +3959,83 @@ export default function SocialPage() {
             </section>
             </div>
 
-            <div hidden={section !== 'people'} className="space-y-4">
+            <div hidden={section !== 'chats'} className="space-y-4">
+            {incoming.length > 0 && (
+              <section aria-label="Incoming friend requests">
+                <h2 className="font-display text-xl font-semibold">Friend requests ({incoming.length})</h2>
+                <ul className="mt-3 space-y-2">
+                  {incoming.map((u) => (
+                    <UserRow key={u.id} user={u}>
+                      <button type="button" className={btnDark}
+                        onClick={() => act(() => api(`/api/social/friends/${u.friendship_id}/accept`, { method: 'POST' }))}>
+                        <Check className="h-3.5 w-3.5" /> Accept
+                      </button>
+                      <button type="button" className={btnLight}
+                        onClick={() => act(() => api(`/api/social/friends/${u.friendship_id}/decline`, { method: 'POST' }))}>
+                        <X className="h-3.5 w-3.5" /> Decline
+                      </button>
+                    </UserRow>
+                  ))}
+                </ul>
+              </section>
+            )}
+
+            <section aria-label="Your friends">
+              <h2 className="font-display text-xl font-semibold">Friends ({friends.length})</h2>
+              {friends.length === 0 ? (
+                <p className="mt-3 rounded-2xl border border-dashed border-ink/15 bg-white/70 px-4 py-5 text-sm text-ink/55">
+                  No friends yet — find people below and send a request.
+                  Chat opens once they accept. <span className="emoji-bounce inline-block" aria-hidden>💬</span>
+                </p>
+              ) : (
+                <ul className="mt-3 space-y-2">
+                  {friends.map((u) => (
+                    <UserRow key={u.id} user={u}>
+                      <button type="button" className={btnDark} onClick={() => openChat(u)}>
+                        <MessageCircle className="h-3.5 w-3.5" /> Chat
+                      </button>
+                      <button type="button" className={btnLight} title="Report"
+                        onClick={() => act(() => api('/api/social/report', {
+                          method: 'POST',
+                          body: JSON.stringify({ user_id: u.id, reason: 'Reported from friends list' }),
+                        }))}>
+                        <Flag className="h-3.5 w-3.5" />
+                      </button>
+                      <button type="button" className={btnLight} title="Block"
+                        onClick={() => act(async () => {
+                          const r = await api<{ message?: string }>(`/api/social/friends/${u.id}/block`, { method: 'POST' });
+                          if (chatWith?.id === u.id) setChatWith(null);
+                          return { ...r, message: `${u.username} blocked.` };
+                        })}>
+                        <Ban className="h-3.5 w-3.5" />
+                      </button>
+                    </UserRow>
+                  ))}
+                </ul>
+              )}
+              {outgoing.length > 0 && (
+                <p className="mt-3 text-xs text-ink/50">
+                  Waiting to accept: {outgoing.map((u) => u.username).join(', ')}
+                </p>
+              )}
+              {blocked.length > 0 && (
+                <div className="mt-4">
+                  <h3 className="text-sm font-semibold text-ink/60">Blocked</h3>
+                  <ul className="mt-2 space-y-2">
+                    {blocked.map((u) => (
+                      <UserRow key={u.id} user={u}>
+                        <button type="button" className={btnLight}
+                          onClick={() => act(() => api(`/api/social/friends/${u.id}/unblock`, { method: 'POST' }))}>
+                          Unblock
+                        </button>
+                      </UserRow>
+                    ))}
+                  </ul>
+                </div>
+              )}
+            </section>
+            </div>
+            <div hidden={section !== 'chats'} className="space-y-4">
               <section aria-label="Search people by username"
                 className="rounded-2xl border border-ink/5 bg-white p-4 shadow-card">
                 <h2 className="font-display text-lg font-semibold">Find by username</h2>
@@ -4032,12 +4097,6 @@ export default function SocialPage() {
                   <ul className="mt-3 space-y-2">
                     {people.map((u) => (
                       <UserRow key={u.id} user={u}>
-                        {u.anon_questions_open && (
-                          <button type="button" className={btnLight}
-                            onClick={() => { setAskUser(u); setAskText(''); setAskMsg(''); setPublicQA([]); }}>
-                            ❓ Ask anonymously
-                          </button>
-                        )}
                         <button type="button" className={btnDark}
                           onClick={() => act(() => api('/api/social/friends/request', {
                             method: 'POST', body: JSON.stringify({ user_id: u.id }),
@@ -4059,82 +4118,11 @@ export default function SocialPage() {
 
             </div>
 
-            <div hidden={section !== 'friends'} className="space-y-4">
-            {incoming.length > 0 && (
-              <section aria-label="Incoming friend requests">
-                <h2 className="font-display text-xl font-semibold">Friend requests ({incoming.length})</h2>
-                <ul className="mt-3 space-y-2">
-                  {incoming.map((u) => (
-                    <UserRow key={u.id} user={u}>
-                      <button type="button" className={btnDark}
-                        onClick={() => act(() => api(`/api/social/friends/${u.friendship_id}/accept`, { method: 'POST' }))}>
-                        <Check className="h-3.5 w-3.5" /> Accept
-                      </button>
-                      <button type="button" className={btnLight}
-                        onClick={() => act(() => api(`/api/social/friends/${u.friendship_id}/decline`, { method: 'POST' }))}>
-                        <X className="h-3.5 w-3.5" /> Decline
-                      </button>
-                    </UserRow>
-                  ))}
-                </ul>
-              </section>
-            )}
-
-            <section aria-label="Your friends">
-              <h2 className="font-display text-xl font-semibold">Friends ({friends.length})</h2>
-              {friends.length === 0 ? (
-                <p className="mt-3 rounded-2xl border border-dashed border-ink/15 bg-white/70 px-4 py-5 text-sm text-ink/55">
-                  No friends yet — search a username above and send a request.
-                  Chat opens once they accept. <span className="emoji-bounce inline-block" aria-hidden>💬</span>
-                </p>
-              ) : (
-                <ul className="mt-3 space-y-2">
-                  {friends.map((u) => (
-                    <UserRow key={u.id} user={u}>
-                      <button type="button" className={btnDark} onClick={() => openChat(u)}>
-                        <MessageCircle className="h-3.5 w-3.5" /> Chat
-                      </button>
-                      <button type="button" className={btnLight} title="Report"
-                        onClick={() => act(() => api('/api/social/report', {
-                          method: 'POST',
-                          body: JSON.stringify({ user_id: u.id, reason: 'Reported from friends list' }),
-                        }))}>
-                        <Flag className="h-3.5 w-3.5" />
-                      </button>
-                      <button type="button" className={btnLight} title="Block"
-                        onClick={() => act(async () => {
-                          const r = await api<{ message?: string }>(`/api/social/friends/${u.id}/block`, { method: 'POST' });
-                          if (chatWith?.id === u.id) setChatWith(null);
-                          return { ...r, message: `${u.username} blocked.` };
-                        })}>
-                        <Ban className="h-3.5 w-3.5" />
-                      </button>
-                    </UserRow>
-                  ))}
-                </ul>
-              )}
-              {outgoing.length > 0 && (
-                <p className="mt-3 text-xs text-ink/50">
-                  Waiting to accept: {outgoing.map((u) => u.username).join(', ')}
-                </p>
-              )}
-              {blocked.length > 0 && (
-                <div className="mt-4">
-                  <h3 className="text-sm font-semibold text-ink/60">Blocked</h3>
-                  <ul className="mt-2 space-y-2">
-                    {blocked.map((u) => (
-                      <UserRow key={u.id} user={u}>
-                        <button type="button" className={btnLight}
-                          onClick={() => act(() => api(`/api/social/friends/${u.id}/unblock`, { method: 'POST' }))}>
-                          Unblock
-                        </button>
-                      </UserRow>
-                    ))}
-                  </ul>
-                </div>
-              )}
-            </section>
+            <div hidden={section !== 'chats'} className="space-y-4">
+              <GroupsPanel me={me} friends={friends} />
+              <TeamsPanel me={me} />
             </div>
+
           </div>
 
           <section aria-label="Chat" hidden={section !== 'chats'}
