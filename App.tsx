@@ -343,6 +343,7 @@ const FAQS = [
   ['What happens to my files?', 'Files are processed in a private temporary folder and deleted automatically. Download links work once and expire within minutes. Your documents are never used for training and never kept as an archive.'],
   ['Is the free plan really free?', 'Yes — merging, splitting, organizing, basic compression and image conversion are free, with no forced watermark on your output.'],
   ['How accurate is PDF to Word?', 'It is an honest text-based extraction: words and page breaks are preserved, but exact layout and styling are not. We label it that way instead of pretending otherwise.'],
+  ['Are Friends & Chat live?', 'Yes — Friends & Chat is live now in this deployed edition, not coming soon. Create a free Social profile, send or accept friend requests, and chat with unlimited messages that disappear after 24 hours.'],
   ['Is Wersely Social safe?', 'Creating a free Social profile is optional (username + password, no email; add a bio and stay open to add friends only if you want). Chat is friends-only after a request is accepted, with unlimited messages, and messages disappear after 24 hours (deleted 24 hours after sending, for both people; screenshots cannot be recalled). Chat has a best-effort screenshot shield (blanks on focus loss/print, PrintScreen blanking, copy lock, viewer watermark), but a browser can’t fully block screenshots and the other person could photograph their screen. Offensive content, phone numbers (any region), emails, bank/OTP/ID details and illegal activity are blocked on the server before delivery, with strikes and mutes for repeat violations. Social handles can be exchanged only when both people consent. Automated filtering is not perfect, so block and report are always available. Wersely provides these safety tools but cannot guarantee any user’s identity, behaviour or safety, on or off Wersely — you are responsible for your own actions and decisions when socialising: who you accept, what you share, and any off-platform contact. Never share phone, password, OTP, money or address; block and report if anything feels wrong.'],
   ['Can I use my own wallpaper?', 'Yes — Background Studio offers the Aurora and Ink Flow themes, and lets you add your own wallpaper. Only upload wallpapers and files you have the rights to use.'],
   ['Which conversions need extra engines?', 'Word/Excel/PowerPoint to PDF uses LibreOffice on the server, and OCR uses OCRmyPDF/Tesseract. If an engine is not installed on a deployment, the tool says so clearly instead of faking a result.'],
@@ -542,7 +543,12 @@ function Home() {
             See the roadmap <ArrowRight className="h-4 w-4" />
           </a>
         </div>
-        <div className="mt-5 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+        <a href="#/friends" className="mt-5 flex flex-wrap items-center gap-3 rounded-2xl border border-emerald-500/30 bg-emerald-500/10 p-4 shadow-card transition hover:border-emerald-500/60">
+          <span className="rounded-full bg-emerald-600 px-2.5 py-1 text-[10px] font-bold uppercase tracking-wider text-white">Live now</span>
+          <span className="font-semibold tracking-tight">🤝 Friends &amp; Chat</span>
+          <span className="text-sm text-ink/60">Free Social profile, unlimited friends-only chat, 24-hour disappearing messages — open it today.</span>
+        </a>
+        <div className="mt-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
           {[['📱','Mobile apps'],['👥','Team workspaces'],['☁️','Cloud import'],['✍️','E-signatures']].map(([emoji,name]) => (
             <a key={name} href="#/coming-soon" className="relative rounded-2xl border border-dashed border-ink/15 bg-white/80 p-4 shadow-card transition hover:border-accent/50">
               <span className="absolute right-3 top-3 rounded-full bg-accent-soft px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider text-accent">Soon</span>
@@ -770,6 +776,11 @@ function ComingSoonPage() {
       {/* Coming soon */}
       <section id="coming-soon" className="mx-auto max-w-6xl scroll-mt-20 px-4 pb-10 sm:px-5">
         <SectionHeading index="04" title="Coming soon" sub="What we are building next — honest roadmap, no fake buttons." />
+        <a href="#/friends" className="mt-6 flex flex-wrap items-center gap-3 rounded-2xl border border-emerald-500/30 bg-emerald-500/10 p-5 shadow-card transition hover:border-emerald-500/60">
+          <span className="rounded-full bg-emerald-600 px-2.5 py-1 text-[10px] font-bold uppercase tracking-wider text-white">Live now</span>
+          <span className="font-semibold tracking-tight">🤝 Friends &amp; Chat is already live</span>
+          <span className="text-sm text-ink/60">Not coming soon — create a free Social profile and chat today: unlimited messages, disappearing after 24 hours, GIFs only, safety blocking.</span>
+        </a>
         <div className="mt-7 grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
           {[
             ['📱', 'Mobile apps', 'Wersely for iOS and Android, same tools, same stickers.'],
@@ -790,8 +801,7 @@ function ComingSoonPage() {
           ))}
         </div>
         <p className="mt-5 text-sm text-ink/55">
-          Already live: <a href="#/friends" className="font-semibold text-accent hover:underline">Friends &amp; Chat</a> with
-          unlimited messages, and the <button type="button" onClick={openBackgroundStudio} className="font-semibold text-accent hover:underline">Background Studio</button> themes.
+          Also live now: the <button type="button" onClick={openBackgroundStudio} className="font-semibold text-accent hover:underline">Background Studio</button> themes (Aurora &amp; Ink Flow, plus your own wallpaper).
         </p>
       </section>
 

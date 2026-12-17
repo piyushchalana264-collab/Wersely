@@ -1730,8 +1730,14 @@ def conversations(authorization: str | None = Header(default=None)):
 # ------------------------------------------------- rules & consent exchange
 COMMUNITY_RULES = {
     "terms_version": TERMS_VERSION,
+    "live_now": (
+        "Friends & Chat is live now in the deployed edition — it is not "
+        "coming soon. Create a free Social profile, send or accept friend "
+        "requests, and chat with unlimited messages that disappear after "
+        "24 hours."
+    ),
     "summary": (
-        "Wersely Social is optional and free; PDF tools never need an "
+        "Friends & Chat is live now. Wersely Social is optional and free; PDF tools never need an "
         "account. Create a profile with just a username and password (no "
         "email), add an optional bio, and choose whether you are open to "
         "add friends. Your username is chosen once and is permanent — "

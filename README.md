@@ -284,9 +284,12 @@ Made with ❤️
   redeploy/restart. For permanent social data attach a Render persistent
   disk (paid) or port the plain-SQL schema in `backend/app/social.py` to
   Postgres. PDF tools are unaffected either way.
-- **Coming soon** page (`#/coming-soon`, teaser on the homepage) lists the honest roadmap
-  (mobile apps, team workspaces, cloud import, e-signatures, sticker
-  trading, merge leagues, more languages, private vault).
+- **Friends & Chat is live now** in this deployed edition (not coming soon):
+  free Social profiles, friend requests, unlimited friends-only chat with
+  24-hour disappearing messages. The **Coming soon** page (`#/coming-soon`,
+  teaser on the homepage) marks Friends & Chat "Live now" and lists only the
+  genuine future roadmap (mobile apps, team workspaces, cloud import,
+  e-signatures, sticker trading, merge leagues, more languages, private vault).
 
 ## Chat safety & admin (owner guide)
 

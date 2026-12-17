@@ -198,6 +198,10 @@ check("socialising responsibility disclaimer in rules API",
       and "off the platform" in _disc
       and "Never share your phone number" in _disc
       and "block and report" in _disc.lower())
+check("friends/chat marked live now in rules API (not coming soon)",
+      "live now" in r.json().get("live_now", "")
+      and "not coming soon" in r.json().get("live_now", "")
+      and r.json()["summary"].startswith("Friends & Chat is live now"))
 check("disclaimer also in summary/terms/exchange/privacy",
       "cannot guarantee" in r.json()["summary"]
       and any("cannot guarantee" in t for t in r.json()["terms"])
